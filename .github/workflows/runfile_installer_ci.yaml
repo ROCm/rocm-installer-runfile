@@ -21,7 +21,7 @@ concurrency:
 jobs:
   setup:
     name: Get latest ROCm and AMDGPU Driver Version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       rocm_version: ${{ steps.params.outputs.rocm_version }}  # Set by script setup_runfile_installer_ci.py
       pull_amdgpu: ${{ steps.params.outputs.pull_amdgpu }}
