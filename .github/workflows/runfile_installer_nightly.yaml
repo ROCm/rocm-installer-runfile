@@ -45,7 +45,7 @@ jobs:
   setup:
     name: Setup Parameters
     if: ${{ github.repository_owner == 'ROCm' || github.event_name != 'schedule' }}
-    runs-on: aws-linux-scale-rocm-small
+    runs-on: az-linux-scale-rocm-small-prod
     defaults:
       run:
         working-directory: ${{ github.workspace }}/runfile-installer
