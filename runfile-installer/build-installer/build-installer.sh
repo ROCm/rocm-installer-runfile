@@ -497,7 +497,7 @@ print_directory_size() {
 # Ryzen APU gfx archs (the single definition). The installer and the UI read the list from
 # component-rocm/deps/ryzen-apu-archs.txt: a detected Ryzen APU gets the OEM kernel package added to the
 # ROCm dependencies on Ubuntu 24.04 and a warning before an amdgpu driver install.
-RYZEN_APU_GFX=(gfx1103 gfx1150 gfx1151 gfx1152 gfx1153)
+RYZEN_APU_GFX=(gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1170 gfx1171)
 
 write_ryzen_apu_list() {
     local deps_dir="../rocm-installer/component-rocm/deps"

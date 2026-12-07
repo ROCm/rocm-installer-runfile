@@ -40,6 +40,10 @@ Consumer Vega graphics cards
 GCN 5 - Radeon VII high-end gaming GPU
 GCN 5 - Vega Frontier Edition and RX Vega series
 Business laptops - Ryzen PRO processors with integrated GPU
+RDNA 4m - Ryzen AI 9 PRO 5xx Series
+RDNA 4m - Ryzen AI 7 PRO 560H
+RDNA 4m - Ryzen AI 7 PRO 550
+RDNA 4m - Ryzen AI 5 PRO 5xx Series
 RDNA 3.5 - Ryzen AI Max+ PRO 4xx Series (Radeon 8065S graphics)
 RDNA 3.5 - Ryzen AI Max PRO 4xx Series (Radeon 8050S graphics)
 RDNA 3.5 - Ryzen AI 9 HX PRO 4xx Series (Radeon 890M graphics)
@@ -58,14 +62,20 @@ RDNA 3 - Ryzen PRO 2xx Series (Radeon 740M graphics)
 RDNA 3 - Ryzen PRO 7xxx Series (Radeon 780M graphics)
 GCN 5 - Ryzen PRO 4xxx Series desktop APUs
 Consumer laptops - Ryzen processors with integrated GPU
-RDNA 3.5 - Ryzen AI Max+ 3xx Series (Radeon 8060S graphics)
-RDNA 3.5 - Ryzen AI Max 3xx Series (Radeon 8050S graphics)
-RDNA 3.5 - Ryzen AI Halo APU (Radeon 8050S graphics)
+RDNA 4m - Ryzen AI 9 5xx Series
+RDNA 4m - Ryzen AI 7 560H
+RDNA 4m - Ryzen AI 7 550
+RDNA 4m - Ryzen AI 5 540H
+RDNA 4m - Ryzen AIR 9 575
+RDNA 4m - Ryzen AIR 7 555
 RDNA 3.5 - Ryzen AI 9 HX 4xx Series (Radeon 890M graphics)
 RDNA 3.5 - Ryzen AI 9 465 (Radeon 880M graphics)
 RDNA 3.5 - Ryzen AI 7 450 (Radeon 860M graphics)
 RDNA 3.5 - Ryzen AI 7 445 (Radeon 840M graphics)
 RDNA 3.5 - Ryzen AI 5 435/430 (Radeon 840M graphics)
+RDNA 3.5 - Ryzen AI Max+ 3xx Series (Radeon 8060S graphics)
+RDNA 3.5 - Ryzen AI Max 3xx Series (Radeon 8050S graphics)
+RDNA 3.5 - Ryzen AI Halo APU (Radeon 8050S graphics)
 RDNA 3.5 - Ryzen AI 9 HX 3xx Series (Radeon 890M/880M graphics)
 RDNA 3.5 - Ryzen AI 7 350/345 (Radeon 860M/840M graphics)
 RDNA 3.5 - Ryzen AI 5 340 (Radeon 840M graphics)

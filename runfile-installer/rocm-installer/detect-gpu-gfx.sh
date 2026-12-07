@@ -27,7 +27,7 @@
 #   gfx1030-gfx1036 (RDNA2)
 #   gfx1100-gfx1103 (RDNA3)
 #   gfx1150-gfx1153 (RDNA3.5)
-#   gfx1170, gfx1171 (RDNA4)
+#   gfx1170, gfx1171 (RDNA4m, Ryzen AI 500)
 #   gfx1200, gfx1201 (RDNA4)
 #   gfx1250 (RDNA4+)
 #
@@ -190,6 +190,7 @@ OPTIONS:
                                   single       - Single MI300X GPU (tests exit code 0)
                                   ryzen        - Single Ryzen APU, gfx1151 (OEM kernel / in-box driver tests)
                                   ryzen-radeon - Ryzen APU + Radeon RX 9070 XT (exit code 3)
+                                  ryzen-500    - Ryzen AI 500 APUs, gfx1170 + gfx1171
 
 EXIT CODES:
     0 - Successfully detected GFX architecture
@@ -658,6 +659,10 @@ map_device_id_to_gfx() {
         # APU - Krackan (RDNA3.5) - Note: 0x17f0 from XDNA/NPU reference
         17f0) echo "gfx1152" ;;
         1114) echo "gfx1152" ;;
+        # APU - Ryzen AI 500 (RDNA4m), gfx1170
+        1903) echo "gfx1170" ;;
+        # APU - Ryzen AI 500 (RDNA4m), gfx1171
+        190b) echo "gfx1171" ;;
 
         # APU - Ryzen 6000 (RDNA2)
         164d|1681) echo "gfx1035" ;;
@@ -1243,9 +1248,15 @@ simulate_gpu_data() {
             add_gpu "AMD Radeon RX 9070 XT" "7550" "01" "gfx1201"
             ;;
 
+        ryzen-500)
+            # Ryzen AI 500 (gfx1170 and gfx1171)
+            add_gpu "AMD Ryzen AI 9 590HX" "1903" "c1" "gfx1170"
+            add_gpu "AMD Ryzen AI 7 550" "190b" "c1" "gfx1171"
+            ;;
+
         *)
             print_error "Unknown simulation scenario: $scenario"
-            print_error "Valid scenarios: default, multi-same, multi-diff, mixed, all-unknown, single, ryzen, ryzen-radeon"
+            print_error "Valid scenarios: default, multi-same, multi-diff, mixed, all-unknown, single, ryzen, ryzen-radeon, ryzen-500"
             return 1
             ;;
     esac

@@ -83,6 +83,17 @@ for your GPU.
 
 [H2]Ryzen PRO APUs (Business Laptops - Integrated Graphics):
 
+  RDNA 4m APUs:
+    AI 9 PRO 5xx Series (gfx1170):
+      AI 9 PRO 590HX/580HX/570H
+
+    AI 7 PRO 560H (gfx1170)
+
+    AI 7 PRO 550 (gfx1171)
+
+    AI 5 PRO 5xx Series (gfx1171):
+      AI 5 PRO 540H/535
+
   RDNA 3.5 APUs:
     AI Max+ PRO 4xx Series (gfx1151):
       AI Max+ PRO 495 - Radeon 8065S
@@ -139,16 +150,21 @@ for your GPU.
 
 [H2]Ryzen APUs (Consumer Laptops - Integrated Graphics):
 
+  RDNA 4m APUs:
+    AI 9 5xx Series (gfx1170):
+      AI 9 590HX/580HX/570H
+
+    AI 7 560H (gfx1170)
+
+    AI 7 550 (gfx1171)
+
+    AI 5 540H (gfx1171)
+
+    AIR 9 575 (gfx1170)
+
+    AIR 7 555 (gfx1171)
+
   RDNA 3.5 APUs:
-    AI Max+ 3xx Series (gfx1151):
-      AI Max+ 395/392/388 - Radeon 8060S
-
-    AI Max 3xx Series (gfx1151):
-      AI Max 390/385 - Radeon 8050S
-
-    AI Halo (gfx1151):
-      Radeon 8050S
-
     AI 9 HX 4xx Series (gfx1150):
       AI 9 HX 475/470 - Radeon 890M
 
@@ -163,6 +179,15 @@ for your GPU.
 
     AI 5 400 Series (gfx1153):
       AI 5 435/430 - Radeon 840M
+
+    AI Max+ 3xx Series (gfx1151):
+      AI Max+ 395/392/388 - Radeon 8060S
+
+    AI Max 3xx Series (gfx1151):
+      AI Max 390/385 - Radeon 8050S
+
+    AI Halo (gfx1151):
+      Radeon 8050S
 
     AI 9 HX 3xx Series (gfx1150):
       AI 9 HX 375/370/365 - Radeon 890M/880M
@@ -213,6 +238,8 @@ Examples:
   MI300X: Select gfx942
   MI455X: Select gfx1250
   Ryzen AI 9 HX 370: Select gfx1150
+  Ryzen AI 9 590HX: Select gfx1170
+  Ryzen AI 7 550: Select gfx1171
   Radeon PRO V710: Select gfx1101
   Ryzen AI Max+ 395: Select gfx1151
   RX 6700 XT: Select gfx1031
