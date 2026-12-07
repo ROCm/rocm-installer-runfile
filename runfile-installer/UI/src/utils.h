@@ -59,4 +59,12 @@ int check_dkms_status(char *dkms_out, size_t dkms_out_size);
 
 int execute_cmd(const char *script, const char *args, WINDOW *pWin);
 
+// Graphics (amdgpu-lib) install availability
+bool is_instinct_gfx(const char *gfx);
+bool gfx_list_has_instinct(const char *gfxList);
+bool get_graphics_bundle_tag(const char *distroID, const char *distroVersion, char *tag, size_t tagSize);
+GRAPHICS_BLOCK check_graphics_available(bool multiArchBuild, const char *distroID, const char *distroVersion,
+                                        const char *gfxList, bool bundleExists);
+const char *graphics_block_msg(GRAPHICS_BLOCK block);
+
 #endif // _UTILIS_H

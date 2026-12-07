@@ -23,6 +23,7 @@
 #include "pre_menu.h"
 #include "rocm_menu.h"
 #include "driver_menu.h"
+#include "extras_menu.h"
 #include "post_menu.h"
 #include "menu_data.h"
 
@@ -43,8 +44,9 @@
 #define MAIN_MENU_ITEM_PRE_INDEX        0
 #define MAIN_MENU_ITEM_ROCM_INDEX       2
 #define MAIN_MENU_ITEM_DRIVER_INDEX     3
-#define MAIN_MENU_ITEM_POST_INDEX       5
-#define MAIN_MENU_ITEM_INSTALL_INDEX    7
+#define MAIN_MENU_ITEM_EXTRAS_INDEX     4
+#define MAIN_MENU_ITEM_POST_INDEX       6
+#define MAIN_MENU_ITEM_INSTALL_INDEX    8
 
 // Global config pointers
 OFFLINE_INSTALL_CONFIG *g_pConfig = NULL;
@@ -52,6 +54,7 @@ ROCM_MENU_CONFIG *g_pRocmConfig = NULL;
 DRIVER_MENU_CONFIG *g_pDriverConfig = NULL;
 POST_MENU_CONFIG *g_pPostConfig = NULL;
 PRE_MENU_CONFIG *g_pPreConfig = NULL;
+EXTRAS_MENU_CONFIG *g_pExtrasConfig = NULL;
 
 
 // Main Menu Setup
@@ -60,6 +63,7 @@ char *mainMenuOps[] = {
     SKIPPABLE_MENU_ITEM,
     "ROCm Options",
     "Driver Options",
+    "Extras Options",
     SKIPPABLE_MENU_ITEM,
     "Post-Install Configuration",
     SKIPPABLE_MENU_ITEM,
@@ -72,6 +76,7 @@ char *mainMenuDesc[] = {
     " ",
     "Set ROCm install options.",
     "Set amdgpu driver install options.",
+    "Set extra install options (graphics).",
     " ",
     "Post-installation configuration.",
     " ",
@@ -279,31 +284,80 @@ int detect_gpus(GPU_DETECTION *gpu_detect)
 }
 
 /**
- * detect_oem_kernel_arch - Detect if GPU requires OEM kernel
+ * ryzen_apu_list_contains - Is the gfx arch in the Ryzen APU list?
+ * @gfx_arch: gfx architecture (e.g., "gfx1151")
+ *
+ * The list is component-rocm/deps/ryzen-apu-archs.txt (one arch per line, '#' comments).
+ * A missing list means no Ryzen APU is known.
+ */
+static bool ryzen_apu_list_contains(const char *gfx_arch)
+{
+    FILE *fp = fopen("./component-rocm/deps/ryzen-apu-archs.txt", "r");
+    char line[128];
+    bool found = false;
+
+    if (fp == NULL || gfx_arch == NULL || gfx_arch[0] == '\0')
+    {
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+        return false;
+    }
+
+    while (!found && fgets(line, sizeof(line), fp) != NULL)
+    {
+        char *hash = strchr(line, '#');
+        if (hash != NULL)
+        {
+            *hash = '\0';
+        }
+
+        char *start = line;
+        while (*start == ' ' || *start == '\t')
+        {
+            start++;
+        }
+
+        char *end = start + strlen(start);
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == '\r'))
+        {
+            *--end = '\0';
+        }
+
+        if (*start != '\0' && strcmp(start, gfx_arch) == 0)
+        {
+            found = true;
+        }
+    }
+
+    fclose(fp);
+    return found;
+}
+
+/**
+ * detect_ryzen_apu - Detect if ANY detected GPU is a Ryzen APU
  * @gpu_detect: Pointer to GPU detection structure
  *
- * Checks if the detected GPU architecture requires OEM kernel by looking
- * for the existence of required_deps_gfxXYZ.txt file.
+ * Only the detected hardware decides (the same rule as rocm-installer.sh): a Ryzen APU gets the OEM kernel
+ * added to the ROCm dependencies on Ubuntu 24.04 and a warning before an amdgpu driver install.
  */
-void detect_oem_kernel_arch(GPU_DETECTION *gpu_detect)
+void detect_ryzen_apu(GPU_DETECTION *gpu_detect)
 {
-    gpu_detect->is_oem_kernel_arch = false;
+    gpu_detect->is_ryzen_apu = false;
 
     if (!gpu_detect->detected || gpu_detect->num_gpus == 0)
     {
         return;
     }
 
-    const char *gfx_arch = gpu_detect->gpus[0].gfx_arch;
-
-    // Check for OEM kernel dependencies file
-    char oem_deps_file[512];
-    snprintf(oem_deps_file, sizeof(oem_deps_file),
-             "./component-rocm/deps/%s/required_deps_%s.txt", gfx_arch, gfx_arch);
-
-    if (access(oem_deps_file, F_OK) == 0)
+    for (int i = 0; i < gpu_detect->num_gpus && i < MAX_GPUS; i++)
     {
-        gpu_detect->is_oem_kernel_arch = true;
+        if (ryzen_apu_list_contains(gpu_detect->gpus[i].gfx_arch))
+        {
+            gpu_detect->is_ryzen_apu = true;
+            return;
+        }
     }
 }
 
@@ -391,7 +445,7 @@ void main_menu_install_draw(MENU_DATA *pMenuData)
     int start_col = 50;
 
     // Draw the current install configuration
-    if (g_pRocmConfig->install_rocm || (g_pDriverConfig->install_driver))
+    if (g_pRocmConfig->install_rocm || g_pDriverConfig->install_driver || g_pExtrasConfig->install_graphics)
     {
         wattron(pMenuWindow, WHITE | A_ITALIC | A_UNDERLINE | A_BOLD);
         mvwprintw(pMenuWindow, start_row, start_col, "Install Configuration");
@@ -506,9 +560,20 @@ void main_menu_install_draw(MENU_DATA *pMenuData)
     if (g_pDriverConfig->install_driver)
     {
         wattron(pMenuWindow, WHITE | A_ITALIC );
-        mvwprintw(pMenuWindow, start_row, 50, "Driver Install: %d", g_pDriverConfig->install_driver);
+        mvwprintw(pMenuWindow, start_row, 50, "Driver Install : %d", g_pDriverConfig->install_driver);
         wattroff(pMenuWindow, WHITE | A_ITALIC );
         menu_info_draw_bool(pMenuData, start_row, 66, g_pDriverConfig->install_driver);
+
+        start_row += 1;
+    }
+
+    // Graphics
+    if (g_pExtrasConfig->install_graphics)
+    {
+        wattron(pMenuWindow, WHITE | A_ITALIC );
+        mvwprintw(pMenuWindow, start_row, 50, "Graphics Install:");
+        wattroff(pMenuWindow, WHITE | A_ITALIC );
+        menu_info_draw_bool(pMenuData, start_row, 68, g_pExtrasConfig->install_graphics);
     }
 }
 
@@ -618,7 +683,7 @@ static void append_token(char *buf, size_t buf_size, const char *token)
 
 void config_install(char *cmdArgs)
 {
-    char installcomps[SMALL_CHAR_SIZE];
+    char installcomps[DEFAULT_CHAR_SIZE];
     char target[LARGE_CHAR_SIZE];
     char gfx[LARGE_CHAR_SIZE];
     char compo[LARGE_CHAR_SIZE];
@@ -635,7 +700,7 @@ void config_install(char *cmdArgs)
     // Check if rocm is being installed
     if (g_pRocmConfig->install_rocm)
     {
-        sprintf(installcomps, "rocm");
+        append_token(installcomps, sizeof(installcomps), "rocm");
         sprintf(target, "target=%s", g_pRocmConfig->rocm_install_path);
 
         // Add gfx device selection if specified
@@ -660,13 +725,19 @@ void config_install(char *cmdArgs)
     // Check if amdgpu is being installed
     if (g_pDriverConfig->install_driver)
     {
-        strcat(installcomps, " amdgpu");
+        append_token(installcomps, sizeof(installcomps), "amdgpu");
 
         // Check if for amdgpu start
         if (g_pDriverConfig->start_driver)
         {
-            strcat(installcomps, " amdgpu-start");
+            append_token(installcomps, sizeof(installcomps), "amdgpu-start");
         }
+    }
+
+    // Check if graphics (amdgpu-lib) is being installed: only when it is available (restrictions)
+    if (g_pExtrasConfig->install_graphics && g_pExtrasConfig->graphics_available)
+    {
+        append_token(installcomps, sizeof(installcomps), "graphics");
     }
 
     // Set post-install gpu access args
@@ -697,6 +768,12 @@ void set_install_state(MENU_DATA *pMenuData)
         installable = true;
     }
 
+    // graphics can be installed by itself (no GPU or ROCm needed)
+    if (g_pExtrasConfig->install_graphics && g_pExtrasConfig->graphics_available)
+    {
+        installable = true;
+    }
+
     if (g_pRocmConfig->install_rocm)
     {
         installable = true;
@@ -722,6 +799,7 @@ void set_install_state(MENU_DATA *pMenuData)
 static void handle_key_enter(ITEM *pCurrentItem, MENU_DATA *pMenuMain, int *done, int *status)
 {
     MENU *pMenu = pMenuMain->pMenu;
+    bool graphicsSwitchedOff = false;
 
     unpost_menu(pMenu);
 
@@ -732,11 +810,19 @@ static void handle_key_enter(ITEM *pCurrentItem, MENU_DATA *pMenuMain, int *done
     else if ( item_index(pCurrentItem) == MAIN_MENU_ITEM_ROCM_INDEX )
     {
         do_rocm_menu();
+
+        // the selected GPU(s) may have made graphics unavailable
+        graphicsSwitchedOff = graphics_update_availability();
         set_install_state(pMenuMain);
     }
     else if ( item_index(pCurrentItem) == MAIN_MENU_ITEM_DRIVER_INDEX )
     {
         do_driver_menu();
+        set_install_state(pMenuMain);
+    }
+    else if ( item_index(pCurrentItem) == MAIN_MENU_ITEM_EXTRAS_INDEX )
+    {
+        do_extras_menu();
         set_install_state(pMenuMain);
     }
     else if ( item_index(pCurrentItem) == MAIN_MENU_ITEM_POST_INDEX )
@@ -758,6 +844,12 @@ static void handle_key_enter(ITEM *pCurrentItem, MENU_DATA *pMenuMain, int *done
 
     // return to the main menu
     main_menu_draw(pMenuMain);
+
+    if (graphicsSwitchedOff)
+    {
+        print_menu_warning_msg(pMenuMain, "Graphics install turned off: %s", graphics_off_reason());
+    }
+
     post_menu(pMenu);
 }
 
@@ -780,6 +872,7 @@ int main()
     g_pDriverConfig = &offlineConfig.driver_config;
     g_pPostConfig   = &offlineConfig.post_config;
     g_pPreConfig    = &offlineConfig.pre_config;
+    g_pExtrasConfig = &offlineConfig.extras_config;
 
     // Read VERSION file BEFORE ncurses init for error reporting
     if (read_version_file() != 0)
@@ -798,8 +891,8 @@ int main()
     // Detect AMD GPUs
     detect_gpus(&g_pConfig->gpu_detection);
 
-    // Detect if GPU requires OEM kernel
-    detect_oem_kernel_arch(&g_pConfig->gpu_detection);
+    // Detect if any GPU is a Ryzen APU (OEM kernel / in-box driver handling)
+    detect_ryzen_apu(&g_pConfig->gpu_detection);
 
     // Set TERMINFO path for static ncurses compatibility across distros
     // Static ncurses built on AlmaLinux 8.10 looks for terminfo in /usr/share/terminfo
@@ -868,6 +961,7 @@ int main()
     create_pre_menu_window(menuWindow);
     create_rocm_menu_window(menuWindow);
     create_driver_menu_window(menuWindow);
+    create_extras_menu_window(menuWindow);
     create_post_menu_window(menuWindow);
 
     // Draw the main menu
@@ -925,6 +1019,7 @@ int main()
 
     destroy_pre_menu_window();
     destroy_rocm_menu_window();
+    destroy_extras_menu_window();
     destroy_post_menu_window();
 
     delwin(menuWindow);

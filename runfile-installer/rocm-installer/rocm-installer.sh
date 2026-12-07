@@ -47,6 +47,9 @@ DETECTED_DEVICE_IDS=()
 DETECTED_DEVICE_NAMES=()
 DETECTED_GFX_ARCHS=()
 DETECTED_GFX_RESULT=""
+HW_DETECTION_DONE=0     # 1 once detect_hardware_gfx has run (the detection runs at most once per use)
+GPU_LIST_SHOWN=0        # 1 once the "Detected GPU(s)" block has been printed
+DETECTED_RYZEN_APU=0    # 1 if ANY detected GPU is in ryzen-apu-archs.txt (also exported as ROCM_RYZEN_APU)
 
 # Logs
 RUN_INSTALLER_LOG_DIR="$PWD/logs"
@@ -69,6 +72,7 @@ USER_SPECIFIED_COMPO=0  # Track if user explicitly specified compo= argument
 USER_SPECIFIED_GFX=0    # Track if user explicitly specified gfx= argument
 COMPONENTS=
 COMPONENTS_GFX=
+GFX_SUMMARY=            # "GFX (<arch>): <components>" line for each installed arch, for the summary
 INSTALL_GFX=
 GFX_INSTALL_LIST=()     # Array of GFX architectures to install (for multi-GFX support)
 
@@ -80,7 +84,8 @@ if [[ -d "$INSTALLER_DIR/component-rocm/deps/test" ]]; then
 fi
 
 # Graphics Configuration
-USE_GRAPHICS=0  # Flag for graphics use case (amdgpu-lib)
+GRAPHICS_INSTALL=0  # Install the bundled graphics packages (amdgpu-lib)
+UNINSTALL_GRAPHICS=0  # Uninstall the graphics packages (amdgpu-lib)
 
 # AMDGPU Configuration
 AMDGPU_VER_FILE="amdgpu-dkms-ver.txt"
@@ -105,12 +110,16 @@ POSTRM_COUNT=0
 
 PROMPT_USER=0
 ASSUME_YES=0
+NO_DISK_CHECK=0        # nodiskcheck: skip the free disk space checks
 POST_ROCM_INSTALL=0
 VERBOSE=0
 FORCE_INSTALL=0
 
 # Arguments to pass to amdgpu-installer.sh
 AMDGPU_INSTALLER_ARGS=""
+
+# Arguments to pass to graphics-installer.sh
+GRAPHICS_INSTALLER_ARGS=""
 
 # Installer preqreqs
 INSTALLER_DEPS=(rsync findutils)
@@ -143,9 +152,16 @@ Usage: bash $PROG [options]
     --------
         rocm   = Enable ROCm components install.
         amdgpu = Enable amdgpu driver install.
+                 On a Ryzen APU the in-box driver is recommended: a warning and a prompt are shown
+                 (assumeyes answers yes; a no skips only the amdgpu install).
 
-        force    = Force ROCm/amdgpu driver install.
-        graphics = Enable graphics support (installs amdgpu-lib for Mesa/OpenGL)
+        force    = Force ROCm/amdgpu driver install (also installs amdgpu on a Ryzen APU without asking).
+        graphics = Install the bundled graphics packages (amdgpu-lib for Mesa/OpenGL - Ryzen/Radeon only).
+                   Use deps=list, deps=validate or deps=install-only together with graphics to
+                   list, check or install its third-party dependencies.
+                   deps=install installs dependencies before the graphics packages.
+                   Use uninstall-graphics to remove graphics packages.
+                   Does not need gfx= or a GPU.
 
         target=<directory>
                <directory> = Target directory path for ROCm component install.
@@ -229,6 +245,16 @@ Usage: bash $PROG [options]
 
         uninstall-amdgpu = Uninstall amdgpu driver.
 
+        uninstall-graphics = Uninstall the graphics packages (amdgpu-lib and the AMD packages installed
+                             with it) using the package manager (apt-get remove / dnf remove).
+                             * Fails if graphics is not installed.
+                             * Fails, changing nothing, if other installed packages depend on the AMD
+                               graphics packages.
+                             * Only the AMD graphics packages are removed: all third-party packages
+                               (installed with deps=install or by the package manager as dependencies)
+                               are left installed.
+                             * Does not need gfx=, a GPU or network access.
+
 
     Information/Debug:
     ------------------
@@ -237,6 +263,7 @@ Usage: bash $PROG [options]
     manifest=<gfx> = List components for specific gfx architecture (e.g., manifest=gfx110x, manifest=base).
     prompt     = Run the installer with user prompts.
     assumeyes  = Automatically answer yes to all prompts (useful for automation/scripting).
+    nodiskcheck = Skip the free disk space checks done before extracting and installing.
     verbose    = Run installer with verbose logging
 
 +++++++++++++++++++++++++++++++
@@ -331,6 +358,13 @@ Usage examples:
 
     bash $PROG deps=install amdgpu
 
+# graphics (amdgpu-lib) installation
+
+    bash $PROG graphics                                  # install the bundled graphics packages
+    bash $PROG deps=install graphics                     # third-party dependencies first, then graphics
+    bash $PROG deps=list graphics                        # list its third-party dependencies
+    bash $PROG deps=validate graphics                    # show which of them are not installed
+
 # Combined Installation
 
     bash $PROG deps=install gfx=gfx94x rocm amdgpu gpu-access=all
@@ -350,8 +384,13 @@ Usage examples:
     * Uninstall amdgpu driver
         bash $PROG uninstall-amdgpu
 
+    * Uninstall graphics (amdgpu-lib)
+        bash $PROG uninstall-graphics
+        bash $PROG prompt uninstall-graphics
+
     * Uninstall combined
         bash $PROG uninstall-amdgpu uninstall-rocm
+        bash $PROG uninstall-graphics uninstall-amdgpu uninstall-rocm
 
 END_USAGE
 }
@@ -576,6 +615,167 @@ prompt_user() {
         read -rp "$1" option
     else
         option=y
+    fi
+}
+
+#------------------------------------------------------------------------------
+# Free disk space checks (multi-arch builds; silently skipped without SIZEINFO)
+#------------------------------------------------------------------------------
+sizeinfo_get() {
+    # Print the value of a SIZEINFO key (empty if missing)
+    awk -F= -v key="$1" '$1 == key { value = $2 } END { print value }' "$INSTALLER_DIR/SIZEINFO" 2> /dev/null
+}
+
+free_kb_of() {
+    # Free KB on the filesystem holding $1 (nearest existing parent); empty on failure
+    local dir="$1"
+    while [[ -n "$dir" && ! -d "$dir" ]]; do dir=$(dirname "$dir"); done
+    df -Pk "${dir:-/}" 2> /dev/null | awk 'NR == 2 { print $4 }'
+}
+
+list_archives_to_extract() {
+    # Archives the install will still extract into the extraction directory
+    # (same skip rules as extract_gfx_archives_for_list / extract_tests_if_needed)
+    local -A seen=()
+    local gfx family
+
+    [[ -d "$EXTRACT_ROCM_DIR/content/base" ]] || echo "$INSTALLER_DIR/component-rocm/content-base.tar.xz"
+
+    for gfx in "${GFX_INSTALL_LIST[@]}"; do
+        family=$(get_coarse_family "$gfx")
+        [[ -n "${seen[$family]:-}" ]] && continue
+        seen[$family]=1
+        [[ -d "$EXTRACT_ROCM_DIR/content/$gfx" ]] && continue
+        echo "$INSTALLER_DIR/component-rocm/content-${family}.tar.xz"
+    done
+
+    if [[ "$COMPO_INSTALL" =~ (^|,)test(,|$) ]]; then
+        seen=()
+        for gfx in base "${GFX_INSTALL_LIST[@]}"; do
+            family=$(get_coarse_family "$gfx")
+            [[ -n "${seen[$family]:-}" ]] && continue
+            # Tests already extracted for this tag (e.g. after noexec): same check as extract_tests_if_needed
+            if compgen -G "$EXTRACT_ROCM_DIR/content/$gfx/*test*/" > /dev/null; then
+                seen[$family]=1
+                continue
+            fi
+            seen[$family]=1
+            [[ -f "$INSTALLER_DIR/component-rocm/tests-${family}.tar.xz" ]] &&
+                echo "$INSTALLER_DIR/component-rocm/tests-${family}.tar.xz"
+        done
+    fi
+}
+
+install_upper_bound_kb() {
+    # Upper bound of what is copied to the target: base + every selected gfx directory
+    # (+ tests for compo=test). Prints nothing if any size is unknown.
+    local total=0 v gfx
+    local -A seen=()
+
+    v=$(sizeinfo_get "DIR_KB.base"); [[ "$v" =~ ^[0-9]+$ ]] || return 0
+    total=$v
+    for gfx in "${GFX_INSTALL_LIST[@]}"; do
+        [[ -n "${seen[$gfx]:-}" ]] && continue
+        seen[$gfx]=1
+        v=$(sizeinfo_get "DIR_KB.$gfx"); [[ "$v" =~ ^[0-9]+$ ]] || return 0
+        total=$((total + v))
+    done
+
+    # compo=test: the test archives are extracted into the same content directories and copied too
+    # (tests-base is the biggest part of such an install)
+    if [[ "$COMPO_INSTALL" =~ (^|,)test(,|$) ]]; then
+        local family
+        local -A tests_seen=()
+        for gfx in base "${GFX_INSTALL_LIST[@]}"; do
+            family=$(get_coarse_family "$gfx")
+            [[ -n "${tests_seen[$family]:-}" ]] && continue
+            tests_seen[$family]=1
+            [[ -f "$INSTALLER_DIR/component-rocm/tests-${family}.tar.xz" ]] || continue
+            v=$(sizeinfo_get "ARCHIVE_KB.tests-${family}"); [[ "$v" =~ ^[0-9]+$ ]] || return 0
+            total=$((total + v))
+        done
+    fi
+    echo "$total"
+}
+
+disk_check_report() {
+    # disk_check_report <pass|fail|skipped> [note]: one line of feedback for the disk space checks
+    local label="Verifying installation space:" color
+    case "$1" in
+        pass) color="\e[32m" ;;
+        fail) color="\e[31m" ;;
+        *) color="\e[93m" ;;
+    esac
+    echo -e "$label ${color}$1\e[0m${2:+ ($2)}"
+}
+
+check_disk_space() {
+    # Same wording for the extraction check, done by component-extractor.sh (check-space)
+    if [[ $NO_DISK_CHECK == 1 || "${ROCM_NODISKCHECK:-}" == "1" ]]; then
+        echo -e "Verifying extraction space: \e[93mskipped\e[0m (nodiskcheck)"
+        disk_check_report skipped nodiskcheck
+        return 0
+    fi
+    if [[ "${INSTALLER_BUILD_TYPE:-}" != "multi-arch" || ${#GFX_INSTALL_LIST[@]} -eq 0 || ! -f "$INSTALLER_DIR/SIZEINFO" ]]; then
+        echo -e "Verifying extraction space: \e[93mskipped\e[0m (size not known)"
+        disk_check_report skipped "size not known"
+        return 0
+    fi
+
+    # Check 1: the extraction directory must hold the archives still to be extracted (refuse)
+    local -a archives
+    mapfile -t archives < <(list_archives_to_extract)
+    if [[ ${#archives[@]} -gt 0 ]]; then
+        "$INSTALLER_DIR/component-extractor.sh" check-space "${archives[@]}"
+        if [[ $? -eq 2 ]]; then
+            exit 1
+        fi
+    else
+        echo -e "Verifying extraction space: \e[32mpass\e[0m (nothing to extract)"
+    fi
+
+    # Check 2: the target should hold the install (upper bound); only a prompt
+    local need_kb free_kb extra_kb=0
+    need_kb=$(install_upper_bound_kb)
+    if [[ ! "$need_kb" =~ ^[0-9]+$ ]]; then
+        disk_check_report skipped "size not known"
+        return 0
+    fi
+
+    # Same filesystem as the extraction directory: the extracted content is there too
+    if [[ "$(stat -c %d "$INSTALLER_DIR" 2> /dev/null)" == "$(stat -c %d "$TARGET_DIR" 2> /dev/null)" ]]; then
+        if [[ ${#archives[@]} -gt 0 ]]; then
+            extra_kb=$("$INSTALLER_DIR/component-extractor.sh" size "${archives[@]}")
+            [[ "$extra_kb" =~ ^[0-9]+$ ]] || extra_kb=0
+        fi
+    fi
+    need_kb=$((need_kb + extra_kb))
+
+    free_kb=$(free_kb_of "$TARGET_DIR")
+    if [[ ! "$free_kb" =~ ^[0-9]+$ ]]; then
+        disk_check_report skipped "free space not known"
+        return 0
+    fi
+    if [[ $free_kb -ge $need_kb ]]; then
+        disk_check_report pass
+        return 0
+    fi
+
+    disk_check_report fail
+    print_warning "The install may not fit in $TARGET_DIR (estimate: up to $(format_size $((need_kb * 1024))), free: $(format_size $((free_kb * 1024))))."
+    if [[ $ASSUME_YES == 1 ]]; then
+        echo "Continue anyway (y/n): y (assumeyes)"
+        return 0
+    fi
+    if [[ -t 0 ]]; then
+        local answer
+        read -rp "Continue anyway (y/n): " answer
+        if [[ "$answer" != "y" && "$answer" != "Y" ]]; then
+            echo "Installation cancelled."
+            exit 1
+        fi
+    else
+        echo "No terminal to ask on: continuing (use nodiskcheck to silence this warning)."
     fi
 }
 
@@ -1052,14 +1252,16 @@ dump_rocm_state() {
     local rocm_install_loc=$TARGET_DIR
     local ls_opt=
 
-    for dir in "$rocm_install_loc"/*; do
-        if [[ -d "$dir" && $(basename "$dir") == "$INSTALLER_ROCM_VERSION_NAME" ]]; then
-            rocm_directory=$dir
-            break
-        fi
-    done
+    # The install directory is <target>/<INSTALLER_ROCM_VERSION_NAME> (e.g. /opt/rocm/core-10.3):
+    # the version name has a sub directory, so it cannot be matched against the name of a
+    # directory directly under the target
+    local rocm_directory="${rocm_install_loc%/}/$INSTALLER_ROCM_VERSION_NAME"
 
-    echo -e "\e[32mROCm Installed to: $rocm_directory\e[0m"
+    if [[ -d "$rocm_directory" ]]; then
+        echo -e "\e[32mROCm Installed to: $rocm_directory\e[0m"
+    else
+        echo -e "\e[93mROCm install directory not found: $rocm_directory\e[0m"
+    fi
 
     if [[ $VERBOSE == 1 ]]; then
         ls_opt="-la"
@@ -1096,7 +1298,9 @@ dump_rocm_state() {
     echo ----------------------------
     echo -e "\e[95mInstalled Components:\e[0m"
     echo "Base: $COMPONENTS"
-    if [[ -n $COMPONENTS_GFX ]]; then
+    if [[ -n "$GFX_SUMMARY" ]]; then
+        printf '%s' "$GFX_SUMMARY"
+    elif [[ -n $COMPONENTS_GFX ]]; then
         echo "GFX (${INSTALL_GFX}): $COMPONENTS_GFX"
     fi
 }
@@ -1467,6 +1671,7 @@ detect_hardware_gfx() {
     DETECTED_DEVICE_NAMES=()
     DETECTED_GFX_ARCHS=()
     DETECTED_GFX_RESULT=""
+    HW_DETECTION_DONE=1
 
     if [[ ! -x "$detect_script" ]]; then
         return 1
@@ -1499,6 +1704,54 @@ detect_hardware_gfx() {
     fi
 
     return $exit_code
+}
+
+print_detected_gpus() {
+    # Print the "Detected GPU(s)" block from the arrays filled by detect_hardware_gfx
+    local i
+    echo ""
+    echo "Detected GPU(s):"
+
+    for i in "${!DETECTED_DEVICE_IDS[@]}"; do
+        local dev_id="${DETECTED_DEVICE_IDS[$i]}"
+        local dev_name="${DETECTED_DEVICE_NAMES[$i]:-Unknown}"
+        local gfx="${DETECTED_GFX_ARCHS[$i]:-unknown}"
+
+        if [[ -n "$dev_name" && "$dev_name" != "Unknown AMD GPU" && "$dev_name" != "N/A" ]]; then
+            echo "  GPU $((i+1)): $dev_name (Device: 0x$dev_id, GFX: $gfx)"
+        else
+            echo "  GPU $((i+1)): AMD GPU Device 0x$dev_id (GFX: $gfx)"
+        fi
+    done
+    echo ""
+    GPU_LIST_SHOWN=1
+}
+
+is_ryzen_apu() {
+    # Is the gfx arch $1 in the Ryzen APU list (component-rocm/deps/ryzen-apu-archs.txt)?
+    # A missing list means "no Ryzen APU known".
+    local list_file="$INSTALLER_DIR/component-rocm/deps/ryzen-apu-archs.txt"
+
+    [[ -n "$1" && -f "$list_file" ]] || return 1
+    awk -v arch="$1" '{ sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 == arch { found = 1 } END { exit !found }' "$list_file"
+}
+
+detect_ryzen_apu() {
+    # Sets DETECTED_RYZEN_APU=1 (and exports ROCM_RYZEN_APU for deps-installer.sh) if ANY detected GPU is a
+    # Ryzen APU. Only the detected hardware decides: never gfx=. Detection failing or no GPU => 0.
+    local gfx
+
+    [[ $HW_DETECTION_DONE -eq 1 ]] || detect_hardware_gfx
+
+    DETECTED_RYZEN_APU=0
+    for gfx in "${DETECTED_GFX_ARCHS[@]}"; do
+        if is_ryzen_apu "$gfx"; then
+            DETECTED_RYZEN_APU=1
+            break
+        fi
+    done
+
+    export ROCM_RYZEN_APU=$DETECTED_RYZEN_APU
 }
 
 auto_detect_gfx() {
@@ -1548,21 +1801,7 @@ auto_detect_gfx() {
     # Show device information (for successful detections or multiple GPUs)
     # Device info was already populated by detect_hardware_gfx() in global arrays
     if [[ $detect_exit_code -eq 0 ]] || [[ $detect_exit_code -eq 3 ]]; then
-        echo ""
-        echo "Detected GPU(s):"
-
-        for i in "${!DETECTED_DEVICE_IDS[@]}"; do
-            local dev_id="${DETECTED_DEVICE_IDS[$i]}"
-            local dev_name="${DETECTED_DEVICE_NAMES[$i]:-Unknown}"
-            local gfx="${DETECTED_GFX_ARCHS[$i]:-unknown}"
-
-            if [[ -n "$dev_name" && "$dev_name" != "Unknown AMD GPU" && "$dev_name" != "N/A" ]]; then
-                echo "  GPU $((i+1)): $dev_name (Device: 0x$dev_id, GFX: $gfx)"
-            else
-                echo "  GPU $((i+1)): AMD GPU Device 0x$dev_id (GFX: $gfx)"
-            fi
-        done
-        echo ""
+        print_detected_gpus
     fi
 
     # Handle successful detection or multiple GPUs
@@ -1764,103 +2003,48 @@ validate_compo_arg() {
 }
 
 validate_install_support() {
-    # Validate installation support for special architectures (OEM kernel, etc.)
-    # This function checks for architecture-specific restrictions based on DETECTED hardware
+    # Ryzen APU handling, decided only by the auto-detected GPU(s) (never by gfx=):
+    #  - the OEM kernel is added to the ROCm dependencies by deps-installer.sh (Ubuntu 24.04 only);
+    #  - an amdgpu driver install on a Ryzen APU gets a warning and a prompt (the in-box driver is the
+    #    recommended one): force installs without asking, assumeyes answers yes, a "no" (or no terminal)
+    #    skips only the amdgpu install and the rest of the run continues.
+    [[ $ROCM_INSTALL -eq 1 || $AMDGPU_INSTALL -eq 1 || -n $DEPS_ARG ]] || return 0
 
-    # Determine which GFX architecture to check against OEM kernel list
-    local detected_gfx=""
+    detect_ryzen_apu
 
-    if [[ $USER_SPECIFIED_GFX -eq 1 ]]; then
-        # User specified gfx= argument - need to detect actual hardware to verify match
-        detect_hardware_gfx
-        detected_gfx="$DETECTED_GFX_RESULT"
-
-        # If we can't detect hardware but user specified gfx=, warn and skip validation
-        if [[ -z "$detected_gfx" ]]; then
-            print_warning "Could not detect GPU hardware to verify gfx=$INSTALL_GFX."
-            echo "Proceeding with user-specified architecture."
-            echo ""
-            return 0
-        fi
-    else
-        # INSTALL_GFX was auto-detected, so it already matches hardware
-        # No need to re-detect - just use INSTALL_GFX
-        detected_gfx="$INSTALL_GFX"
-
-        # If INSTALL_GFX is empty, skip validation
-        if [[ -z "$detected_gfx" ]]; then
-            return 0
-        fi
+    # With gfx= the detected GPUs were not shown yet
+    if [[ $GPU_LIST_SHOWN -eq 0 && ${#DETECTED_DEVICE_IDS[@]} -gt 0 ]]; then
+        print_detected_gpus
     fi
 
-    # Get list of OEM kernel supported architectures from metadata file
-    local -a oem_kernel_archs=()
-    local oem_archs_file="$INSTALLER_DIR/component-rocm/deps/oem-kernel-archs.txt"
+    # The warning and prompt are only for a run that really installs the driver. deps=list/validate/install-only
+    # only look at (or install) the dependencies: no prompt there (the UI runs them with their output hidden,
+    # so a prompt would look like a hang).
+    local installs_driver=1
+    case "$DEPS_ARG" in
+        list|validate|install-only) installs_driver=0 ;;
+    esac
 
-    if [[ -f "$oem_archs_file" ]]; then
-        while IFS= read -r line; do
-            # Skip comments and empty lines
-            [[ "$line" =~ ^#.*$ || -z "$line" ]] && continue
-            # Trim whitespace
-            line="${line#"${line%%[![:space:]]*}"}"
-            line="${line%"${line##*[![:space:]]}"}"
-            oem_kernel_archs+=("$line")
-        done < "$oem_archs_file"
-    fi
+    if [[ $AMDGPU_INSTALL -eq 1 && $DETECTED_RYZEN_APU -eq 1 && $installs_driver -eq 1 ]]; then
+        local answer="n"
 
-    # Check if DETECTED hardware is an OEM kernel architecture
-    local is_oem_kernel=0
-    for arch in "${oem_kernel_archs[@]}"; do
-        if [[ "$detected_gfx" == "$arch" ]]; then
-            is_oem_kernel=1
-            break
-        fi
-    done
+        print_warning "A Ryzen APU was detected. Ryzen APUs use the in-box OS driver; installing the amdgpu driver is not recommended."
 
-    # Apply OEM kernel restrictions based on detected hardware
-    if [[ $is_oem_kernel -eq 1 ]]; then
-        # If user specified a different gfx= than what was detected, error out (unless force is used)
-        if [[ -n "$INSTALL_GFX" && "$INSTALL_GFX" != "$detected_gfx" ]]; then
-            if [[ $FORCE_INSTALL -eq 1 ]]; then
-                print_warning "Architecture mismatch detected but force=1, proceeding anyway."
-                echo "Detected GPU architecture: $detected_gfx (OEM kernel architecture)"
-                echo "Specified gfx= argument: $INSTALL_GFX"
-                echo ""
-            else
-                print_err "Architecture mismatch detected."
-                echo "Detected GPU architecture: $detected_gfx (OEM kernel architecture)"
-                echo "Specified gfx= argument: $INSTALL_GFX"
-                echo ""
-                echo "Cannot install ROCm for architecture '$INSTALL_GFX' on '$detected_gfx' hardware."
-                echo "Please remove the gfx= argument to use auto-detected architecture."
-                echo "Or use 'force' argument to override this check."
-                exit 1
-            fi
+        if [[ $FORCE_INSTALL -eq 1 ]]; then
+            echo "force: installing the amdgpu driver anyway."
+            answer="y"
+        elif [[ $ASSUME_YES -eq 1 ]]; then
+            echo "Install the amdgpu driver anyway (y/n): y (assumeyes)"
+            answer="y"
+        elif [[ -t 0 ]]; then
+            read -rp "Install the amdgpu driver anyway (y/n): " answer
+        else
+            echo "No terminal to ask on: not installing the amdgpu driver (use force to install it)."
         fi
 
-        # Check if not Ubuntu 24.04
-        if [[ ! ("$DISTRO_NAME" == "ubuntu" && "$DISTRO_VER" == "24.04") ]]; then
-            # Warn for ROCm installation
-            if [[ $ROCM_INSTALL -eq 1 ]]; then
-                echo ""
-                echo "WARNING: GFX architecture '$detected_gfx' is only supported on Ubuntu 24.04."
-                echo "Current OS: $DISTRO_NAME $DISTRO_VER"
-                echo ""
-                read -rp "Do you want to continue with the installation (y/n)? " option
-                if [[ $option == "N" || $option == "n" ]]; then
-                    echo "Installation cancelled."
-                    exit 1
-                fi
-            fi
-        fi
-
-        # Block AMDGPU installation for OEM kernel architectures (always)
-        if [[ $AMDGPU_INSTALL -eq 1 ]]; then
-            print_err "AMDGPU driver installation is not supported for GFX architecture '$detected_gfx'."
-            echo "This architecture uses the in-box driver included with the OS."
-            echo ""
-            echo "Please install ROCm only (without amdgpu driver) for this GPU."
-            exit 1
+        if [[ "$answer" != "y" && "$answer" != "Y" ]]; then
+            echo "Skipping the amdgpu driver install."
+            AMDGPU_INSTALL=0
         fi
     fi
 }
@@ -1911,8 +2095,9 @@ install_deps() {
 
     local status=0
 
-    # select switch deps to be install (rocm/amdgpu)
-    # Note: For graphics-only operations, deps_rocm and deps_amdgpu remain empty
+    # select switch deps to be install (rocm/amdgpu/graphics)
+    # Note: the graphics (third-party) dependencies are worked out and installed by
+    # graphics-installer.sh, which deps-installer.sh calls.
     if [[ $ROCM_INSTALL == 1 ]]; then
         deps_rocm="rocm"
     fi
@@ -1921,12 +2106,20 @@ install_deps() {
         deps_amdgpu="amdgpu"
     fi
 
+    local graphics_flag=""
+    [[ $GRAPHICS_INSTALL -eq 1 ]] && graphics_flag="graphics"
+
+    # gfx= is only known when a GPU was detected / gfx= was given (not for graphics-only runs)
+    local gfx_flag=""
+    [[ -n $INSTALL_GFX ]] && gfx_flag="gfx=$INSTALL_GFX"
+
     # check for verbose logging enable
     if [[ $VERBOSE == 1 ]]; then
         depOp="verbose "
     fi
 
-    if [[ $PROMPT_USER == 1 ]]; then
+    # (with assumeyes the package manager must not ask either: "prompt" would remove its -y)
+    if [[ $PROMPT_USER == 1 && $ASSUME_YES != 1 ]]; then
         depOp+="prompt"
     fi
 
@@ -1935,11 +2128,7 @@ install_deps() {
 
         echo Listing required dependencies
 
-        # Build graphics flag for deps-installer
-        local graphics_flag=""
-        [[ $USE_GRAPHICS -eq 1 ]] && graphics_flag="graphics"
-
-        ./deps-installer.sh "$deps_rocm" "$deps_amdgpu" $depOp gfx=$INSTALL_GFX $graphics_flag list
+        ./deps-installer.sh "$deps_rocm" "$deps_amdgpu" $graphics_flag $depOp $gfx_flag list
         status=$?
 
          if [[ status -ne 0 ]]; then
@@ -1953,11 +2142,7 @@ install_deps() {
 
         echo Validating required dependencies
 
-        # Build graphics flag for deps-installer
-        local graphics_flag=""
-        [[ $USE_GRAPHICS -eq 1 ]] && graphics_flag="graphics"
-
-        ./deps-installer.sh "$deps_rocm" "$deps_amdgpu" $depOp gfx=$INSTALL_GFX $graphics_flag
+        ./deps-installer.sh "$deps_rocm" "$deps_amdgpu" $graphics_flag $depOp $gfx_flag
         status=$?
 
         if [[ status -ne 0 ]]; then
@@ -1969,11 +2154,7 @@ install_deps() {
 
     elif [[ $DEPS_ARG == "install" ]] || [[ $DEPS_ARG == "install-only" ]]; then
 
-        # Build graphics flag for deps-installer
-        local graphics_flag=""
-        [[ $USE_GRAPHICS -eq 1 ]] && graphics_flag="graphics"
-
-       ./deps-installer.sh "$deps_rocm" "$deps_amdgpu" $depOp gfx=$INSTALL_GFX $graphics_flag install
+       ./deps-installer.sh "$deps_rocm" "$deps_amdgpu" $graphics_flag $depOp $gfx_flag install
         status=$?
 
         if [[ status -ne 0 ]]; then
@@ -2099,8 +2280,14 @@ remove_rocm_symlinks() {
         return 0
     fi
 
-    # Remove common symlinks created by update-alternatives
-    for link in core core-7 bin lib include llvm amdgcn libexec share; do
+    # Remove common symlinks created by update-alternatives. "core-<major>" follows the ROCm version
+    # (core-7 for 7.x, core-10 for 10.x); core-7 is kept for older installs.
+    local -a links=(core core-7 bin lib include llvm amdgcn libexec share)
+    local major="${ROCM_VER%%.*}"
+    [[ -n "$major" && "$major" != "7" ]] && links+=("core-$major")
+
+    local link
+    for link in "${links[@]}"; do
         if [[ -L "$rocm_parent/$link" ]]; then
             echo "Removing symlink: $rocm_parent/$link"
             $SUDO rm -f "$rocm_parent/$link"
@@ -2738,6 +2925,31 @@ install_gfx_components() {
     fi
 }
 
+collect_test_base_components() {
+    # Multi-arch compo=test: configure_rocm_install and process_test_component return early when there is
+    # more than one arch (INSTALL_GFX is empty), so the base packages the test configs depend on were
+    # never added to COMPONENTS before the base step: they were not installed, not recorded in the manifest
+    # and their prerm scriptlets did not run at uninstall. Add them here, for every arch, the same way the
+    # single-arch flow does. Args: $@ = GFX architectures
+    local gfx
+    local saved_install_gfx="$INSTALL_GFX"
+    local saved_components_gfx="$COMPONENTS_GFX"
+
+    echo "Collecting the base test dependencies for ${#} GFX architecture(s)..."
+    for gfx in "$@"; do
+        INSTALL_GFX="$gfx"
+        COMPONENTS_GFX=""
+        process_test_component
+    done
+
+    # The per-arch GFX lists are built in the arch loop: restore what was there
+    INSTALL_GFX="$saved_install_gfx"
+    COMPONENTS_GFX="$saved_components_gfx"
+
+    COMPONENTS="${COMPONENTS#"${COMPONENTS%%[![:space:]]*}"}"
+    COMPONENTS="${COMPONENTS%"${COMPONENTS##*[![:space:]]}"}"
+}
+
 install_rocm_multiarch() {
     # Install multiple GFX architectures with shared base packages
     # Args: $@ = Array of GFX architectures
@@ -2760,6 +2972,12 @@ install_rocm_multiarch() {
     if [[ "$COMPO_INSTALL" =~ (^|,)test(,|$) ]]; then
         echo ""
         extract_tests_if_needed "${gfx_list[@]}"
+    fi
+
+    # Step 1.6: Base packages the tests depend on (several archs: not collected before)
+    if [[ "$COMPO_INSTALL" =~ (^|,)test(,|$) && ${#gfx_list[@]} -gt 1 ]]; then
+        echo ""
+        collect_test_base_components "${gfx_list[@]}"
     fi
 
     # Step 2: Install base packages (if not already installed)
@@ -2814,6 +3032,7 @@ install_rocm_multiarch() {
         # Install GFX-specific components (if any exist)
         if [[ -n "$COMPONENTS_GFX" ]]; then
             install_gfx_components
+            GFX_SUMMARY+="GFX ($gfx): $COMPONENTS_GFX"$'\n'
         fi
 
         # Mark GFX as installed (even if no GFX-specific components)
@@ -3539,6 +3758,9 @@ install_rocm() {
     # Configure the ROCm components for install
     configure_rocm_install
 
+    # Check there is room to extract and install (refuses on Check 1, prompts on Check 2)
+    check_disk_space
+
     # Create/initialize the installation manifest
     create_manifest
 
@@ -4156,6 +4378,45 @@ install_amdgpu() {
     fi
 }
 
+check_graphics() {
+    # Fail early (before any change) if graphics was requested but cannot be installed here
+    if [[ ! -f "$PWD/graphics-installer.sh" ]] || ! bash "$PWD/graphics-installer.sh" check; then
+        print_err "Graphics cannot be installed on this system."
+        exit 1
+    fi
+}
+
+install_graphics() {
+    # Call external graphics installer script (installs from the bundled local repository)
+    if [[ ! -f "$PWD/graphics-installer.sh" ]]; then
+        print_err "Graphics installer not found."
+        exit 1
+    fi
+    # deps=install has installed the third-party dependencies already (see graphics-installer.sh)
+    local -a deps_env=()
+    [[ $DEPS_ARG == "install" ]] && deps_env=(GRAPHICS_DEPS_INSTALLED=1)
+    env "${deps_env[@]}" bash "$PWD/graphics-installer.sh" install $GRAPHICS_INSTALLER_ARGS
+    local exit_code=$?
+    if [ $exit_code -ne 0 ]; then
+        print_err "Graphics installer failed with exit code $exit_code"
+        exit $exit_code
+    fi
+}
+
+uninstall_graphics() {
+    # Call external graphics installer script (package manager uninstall of amdgpu-lib)
+    if [[ ! -f "$PWD/graphics-installer.sh" ]]; then
+        print_err "Graphics installer not found."
+        exit 1
+    fi
+    bash "$PWD/graphics-installer.sh" uninstall $GRAPHICS_INSTALLER_ARGS
+    local exit_code=$?
+    if [ $exit_code -ne 0 ]; then
+        print_err "Graphics uninstaller failed with exit code $exit_code"
+        exit $exit_code
+    fi
+}
+
 uninstall_amdgpu() {
     # Call external AMDGPU installer script
     "$PWD/amdgpu-installer.sh" uninstall $AMDGPU_INSTALLER_ARGS
@@ -4621,8 +4882,8 @@ do
         shift
         ;;
     graphics)
-        USE_GRAPHICS=1
-        echo "Enabling graphics support (amdgpu-lib)"
+        GRAPHICS_INSTALL=1
+        echo "Enabling graphics install (amdgpu-lib)"
         shift
         ;;
     target=*)
@@ -4807,6 +5068,7 @@ do
         echo "Enabling user prompts."
         PROMPT_USER=1
         AMDGPU_INSTALLER_ARGS="prompt"
+        GRAPHICS_INSTALLER_ARGS="prompt"
         shift
         ;;
     assumeyes)
@@ -4814,11 +5076,18 @@ do
         ASSUME_YES=1
         shift
         ;;
+    nodiskcheck)
+        echo "Skipping the free disk space checks."
+        NO_DISK_CHECK=1
+        export ROCM_NODISKCHECK=1
+        shift
+        ;;
     verbose)
         echo "Enabling verbose logging."
         VERBOSE=1
         RSYNC_OPTS_ROCM+="--itemize-changes -v "
         AMDGPU_INSTALLER_ARGS="$AMDGPU_INSTALLER_ARGS verbose"
+        GRAPHICS_INSTALLER_ARGS="$GRAPHICS_INSTALLER_ARGS verbose"
         shift
         ;;
     uninstall-rocm)
@@ -4842,6 +5111,17 @@ do
         GPU_ACCESS=
         shift
         ;;
+    uninstall-graphics)
+        echo "Enabling Uninstall graphics (amdgpu-lib)"
+        UNINSTALL_GRAPHICS=1
+
+        DEPS_ARG=
+        ROCM_INSTALL=0
+        AMDGPU_INSTALL=0
+        GRAPHICS_INSTALL=0
+        GPU_ACCESS=
+        shift
+        ;;
     *)
         print_err "Invalid argument: $1"
         echo "For usage: $PROG help"
@@ -4849,6 +5129,14 @@ do
         ;;
     esac
 done
+
+# assumeyes answers every prompt: the amdgpu and graphics installers must not ask their own
+# questions (prompt and assumeyes can be given in any order). The same applies to the dependency
+# installer: see install_deps().
+if [[ $ASSUME_YES == 1 ]]; then
+    AMDGPU_INSTALLER_ARGS="${AMDGPU_INSTALLER_ARGS//prompt/}"
+    GRAPHICS_INSTALLER_ARGS="${GRAPHICS_INSTALLER_ARGS//prompt/}"
+fi
 
 # Handle gfx=list-installed after all arguments are parsed (needs target= to be processed first)
 if [[ "$INSTALL_GFX" == "list-installed" ]]; then
@@ -4894,19 +5182,36 @@ if [[ "$INSTALL_GFX" == "list-installed" ]]; then
     exit 0
 fi
 
-# Validate arguments
-# Skip validate_gfx_arg for multi-GFX installations (already validated in gfx= parsing)
-if [[ ${#GFX_INSTALL_LIST[@]} -eq 0 ]]; then
-    validate_gfx_arg
+# Graphics (install, uninstall or its dependencies) is handled by the package manager: it does
+# not depend on the GPU or on any ROCm argument, so when graphics is the only thing requested the
+# GFX/component validation (and the GPU detection it does) is skipped
+GRAPHICS_ONLY=0
+if [[ ( $GRAPHICS_INSTALL == 1 || $UNINSTALL_GRAPHICS == 1 ) && $ROCM_INSTALL != 1 && \
+      $AMDGPU_INSTALL != 1 && $POST_ROCM_INSTALL != 1 && $UNINSTALL_ROCM != 1 && \
+      $UNINSTALL_AMDGPU != 1 ]]; then
+    GRAPHICS_ONLY=1
 fi
-validate_compo_arg
-validate_install_support
+
+if [[ $GRAPHICS_ONLY != 1 ]]; then
+    # Validate arguments
+    # Skip validate_gfx_arg for multi-GFX installations (already validated in gfx= parsing)
+    if [[ ${#GFX_INSTALL_LIST[@]} -eq 0 ]]; then
+        validate_gfx_arg
+    fi
+    validate_compo_arg
+    validate_install_support
+fi
 
 get_version
 
 # Set up ROCm version information early if any ROCm operations are requested
 if [[ $ROCM_INSTALL == 1 || $POST_ROCM_INSTALL == 1 || $UNINSTALL_ROCM == 1 ]]; then
     setup_rocm_version_info
+fi
+
+# Graphics requested: verify it can be installed here before anything is changed
+if [[ $GRAPHICS_INSTALL == 1 ]]; then
+    check_graphics
 fi
 
 prompt_user "Start installation (y/n): "
@@ -4935,6 +5240,11 @@ if [[ $AMDGPU_INSTALL == 1 ]]; then
     install_amdgpu
 fi
 
+# Install graphics packages if required
+if [[ $GRAPHICS_INSTALL == 1 ]]; then
+    install_graphics
+fi
+
 # Apply any GPU access requirements
 if [[ -n $GPU_ACCESS ]]; then
     set_gpu_access
@@ -4948,6 +5258,11 @@ fi
 # Uninstall amdgpu if required
 if [[ $UNINSTALL_AMDGPU == 1 ]]; then
     uninstall_amdgpu
+fi
+
+# Uninstall graphics if required
+if [[ $UNINSTALL_GRAPHICS == 1 ]]; then
+    uninstall_graphics
 fi
 
 prompt_user "Exit installer (y/n): "

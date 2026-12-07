@@ -31,6 +31,9 @@ nooverwrite="$NOOVERWRITE"
 quiet="n"
 accept="n"
 nodiskspace="n"
+noexec_mode="n"
+tmpdir_created="n"
+worst_case_kb="@@WORST_CASE_KB@@"
 export_conf="$EXPORT_CONF"
 decrypt_cmd="$DECRYPT_CMD"
 skip="$SKIP"
@@ -208,6 +211,7 @@ Usage:
     Runfile options:
     ----------------
     noexec         = Disable all installer execution. Extract .run file content only.
+                     Extracts everything: needs about @@WORST_CASE_GB@@ GB of free disk space.
     noexec-cleanup = Disable cleanup after installer execution. Keep all .run extracted and runtime files.
 
     Dependencies:
@@ -226,9 +230,16 @@ Usage:
     --------
         rocm   = Enable ROCm components install.
         amdgpu = Enable amdgpu driver install.
+                 On a Ryzen APU the in-box driver is recommended: a warning and a prompt are shown
+                 (assumeyes answers yes; a no skips only the amdgpu install).
 
-        force    = Force ROCm/amdgpu driver install.
-        graphics = Enable graphics support (installs amdgpu-lib for Mesa/OpenGL)
+        force    = Force ROCm/amdgpu driver install (also installs amdgpu on a Ryzen APU without asking).
+        graphics = Install the bundled graphics packages (amdgpu-lib for Mesa/OpenGL - Ryzen/Radeon only).
+                   Use deps=list, deps=validate or deps=install-only together with graphics to
+                   list, check or install its third-party dependencies.
+                   deps=install installs dependencies before the graphics packages.
+                   Use uninstall-graphics to remove graphics packages.
+                   Does not need gfx= or a GPU.
 
         target=<directory>
                <directory> = Target directory path for ROCm component install.
@@ -312,6 +323,16 @@ Usage:
 
         uninstall-amdgpu = Uninstall amdgpu driver.
 
+        uninstall-graphics = Uninstall the graphics packages (amdgpu-lib and the AMD packages installed
+                             with it) using the package manager (apt-get remove / dnf remove).
+                             * Fails if graphics is not installed.
+                             * Fails, changing nothing, if other installed packages depend on the AMD
+                               graphics packages.
+                             * Only the AMD graphics packages are removed: all third-party packages
+                               (installed with deps=install or by the package manager as dependencies)
+                               are left installed.
+                             * Does not need gfx=, a GPU or network access.
+
 
     Information/Debug:
     ------------------
@@ -320,6 +341,7 @@ Usage:
     manifest=<gfx> = List components for specific gfx architecture (e.g., manifest=gfx110x, manifest=base).
     prompt     = Run the installer with user prompts.
     assumeyes  = Automatically answer yes to all prompts (useful for automation/scripting).
+    nodiskcheck = Skip the free disk space checks done before extracting and installing.
     verbose    = Run installer with verbose logging
 
 +++++++++++++++++++++++++++++++
@@ -338,13 +360,13 @@ Usage examples:
 
 # ROCm + Dependency installation + ROCm target location
 
-    * ROCm install location => $HOME/myrocm/rocm-x.y.z
-        bash \$installer_name.run deps=install target="$HOME/myrocm" gfx=gfx94x rocm
+    * ROCm install location => \$HOME/myrocm/rocm-x.y.z
+        bash \$installer_name.run deps=install target="\$HOME/myrocm" gfx=gfx94x rocm
 
 # ROCm + Dependency installation + gpu access (post-install runs by default)
 
     bash \$installer_name.run deps=install gfx=gfx94x rocm gpu-access=all
-    bash \$installer_name.run deps=install target="$HOME/myrocm" gfx=gfx94x rocm gpu-access=all
+    bash \$installer_name.run deps=install target="\$HOME/myrocm" gfx=gfx94x rocm gpu-access=all
 
 # ROCm + Component selection (post-install runs by default)
 
@@ -380,7 +402,7 @@ Usage examples:
         bash \$installer_name.run deps=install gfx=gfx950 rocm
 
     * Install base ROCm + gfx94x components to custom location
-        bash \$installer_name.run deps=install target="$HOME/myrocm" gfx=gfx94x rocm
+        bash \$installer_name.run deps=install target="\$HOME/myrocm" gfx=gfx94x rocm
 
     * Multi-arch: Install fine-grained architecture (e.g., gfx1101 instead of gfx110x)
         bash \$installer_name.run gfx=gfx1101 rocm
@@ -414,16 +436,23 @@ Usage examples:
 
     bash \$installer_name.run deps=install amdgpu
 
+# graphics (amdgpu-lib) installation
+
+    bash \$installer_name.run graphics                                  # install the bundled graphics packages
+    bash \$installer_name.run deps=install graphics                     # third-party dependencies first, then graphics
+    bash \$installer_name.run deps=list graphics                        # list its third-party dependencies
+    bash \$installer_name.run deps=validate graphics                    # show which of them are not installed
+
 # Combined Installation
 
     bash \$installer_name.run deps=install gfx=gfx94x rocm amdgpu gpu-access=all
-    bash \$installer_name.run deps=install target="$HOME/myrocm" gfx=gfx94x rocm amdgpu gpu-access=all
+    bash \$installer_name.run deps=install target="\$HOME/myrocm" gfx=gfx94x rocm amdgpu gpu-access=all
 
 # Uninstall
 
     * Complete uninstall (auto-detects all installed components)
         bash \$installer_name.run uninstall-rocm
-        bash \$installer_name.run target="$HOME/myrocm/rocm-x.y.z" uninstall-rocm
+        bash \$installer_name.run target="\$HOME/myrocm/rocm-x.y.z" uninstall-rocm
 
     * Multi-arch selective uninstall (remove specific GFX arch, keep base + other archs)
         bash \$installer_name.run gfx=gfx1101 uninstall-rocm                    # Remove gfx1101, keep base + other archs
@@ -433,8 +462,13 @@ Usage examples:
     * Uninstall amdgpu driver
         bash \$installer_name.run uninstall-amdgpu
 
+    * Uninstall graphics (amdgpu-lib)
+        bash \$installer_name.run uninstall-graphics
+        bash \$installer_name.run prompt uninstall-graphics
+
     * Uninstall combined
         bash \$installer_name.run uninstall-amdgpu uninstall-rocm
+        bash \$installer_name.run uninstall-graphics uninstall-amdgpu uninstall-rocm
 
 <><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><>
 EOH
@@ -526,7 +560,11 @@ MS_Decompress()
         eval "$GUNZIP_CMD"
     fi
 
-    if test \$? -ne 0; then
+    ms_decompress_rc=\$?
+    # 141 = SIGPIPE: tar stops at the end-of-archive marker, so the writer can get SIGPIPE while it
+    # still writes the zero padding that follows (seen with uutils cat on Ubuntu 26.04, depending on
+    # the payload size). Not an error: a real failure makes tar (the next stage) fail.
+    if test \$ms_decompress_rc -ne 0 && test \$ms_decompress_rc -ne 141; then
         echo " ... Decompression failed." >&2
     fi
 }
@@ -660,6 +698,7 @@ do
 	echo Identification: "\$label"
 	echo Target directory: "\$targetdir"
 	echo Uncompressed size: $USIZE KB
+	echo Full extraction size \(noexec\): \$worst_case_kb KB
 	echo Compression: $COMPRESS
 	if test x"$ENCRYPT" != x""; then
 	    echo Encryption: $ENCRYPT
@@ -742,6 +781,8 @@ EOLSM
     cleanup_script=""
     # Pass noexec to install-init.sh so it can exit after component extraction
     scriptargs="\$scriptargs noexec"
+    # noexec extracts every component archive: the disk space check uses the worst case
+    noexec_mode=y
 	shift
 	;;
     --noexec-cleanup | noexec-cleanup)
@@ -775,6 +816,7 @@ EOLSM
         ;;
     --nodiskspace)
 	nodiskspace=y
+	ROCM_NODISKCHECK=1; export ROCM_NODISKCHECK
 	shift
 	;;
     --xwin)
@@ -904,6 +946,8 @@ else
 	tmpdir="\$TMPROOT/selfgz\$\$\$RANDOM"
 	dashp=""
     fi
+    # remember if this run creates the directory (an empty one is removed again if the disk space check fails)
+    test -d "\$tmpdir" || tmpdir_created=y
     mkdir \$dashp "\$tmpdir" || {
 	echo 'Cannot create target directory' \$tmpdir >&2
 	echo 'You should try option --target dir' >&2
@@ -943,6 +987,20 @@ fi
 if test x"\$nodiskspace" = xn; then
     leftspace=\`MS_diskspace "\$tmpdir"\`
     if test -n "\$leftspace"; then
+        if test x"\$noexec_mode" = xy && test "\$leftspace" -lt "\$worst_case_kb"; then
+            # noexec extracts all component archives and keeps them: check the worst case
+            if test "\$leftspace" -lt 1048576; then
+                free_text="\`expr \$leftspace / 1024\` MB"
+            else
+                free_text="\`expr \$leftspace / 1048576\` GB"
+            fi
+            echo
+            echo "Not enough space left in "\`dirname \$tmpdir\`" (\$free_text) to fully extract \$0 (noexec)" >&2
+            echo "Extraction requires ~\`expr \( \$worst_case_kb + 1048575 \) / 1048576\` GB.  Please free up space." >&2
+            echo "Use --target dir on a larger filesystem, or use --nodiskspace to skip this check." >&2
+            if test x"\$tmpdir_created" = xy; then rmdir "\$tmpdir" 2> /dev/null; fi
+            eval \$finish; exit 1
+        fi
         if test "\$leftspace" -lt $USIZE; then
             echo
             echo "Not enough space left in "\`dirname \$tmpdir\`" (\$leftspace KB) to decompress \$0 ($USIZE KB)" >&2
@@ -950,6 +1008,7 @@ if test x"\$nodiskspace" = xn; then
             if test x"\$keep" = xn; then
                 echo "Consider setting TMPDIR to a directory with more free space."
             fi
+            if test x"\$tmpdir_created" = xy; then rmdir "\$tmpdir" 2> /dev/null; fi
             eval \$finish; exit 1
         fi
     fi

@@ -25,8 +25,10 @@
 ROCM_COMP_DIR=component-rocm
 ROCM_COMP_DEB_DIR=component-rocm-deb
 AMDGPU_COMP_DIR=component-amdgpu
+GRAPHICS_COMP_DIR=component-graphics
+INSTALLER_TMP_DIR=tmp
 
-CLEAN_SCRIPT_LIST=(install-init.sh rocm-installer.sh amdgpu-installer.sh deps-installer.sh component-extractor.sh cleanup-install.sh detect-gpu-gfx.sh)
+CLEAN_SCRIPT_LIST=(install-init.sh rocm-installer.sh amdgpu-installer.sh graphics-installer.sh deps-installer.sh component-extractor.sh cleanup-install.sh detect-gpu-gfx.sh)
 
 ###### Functions ###############################################################
 
@@ -58,6 +60,22 @@ cleanup_install() {
         $SUDO rm -rf $AMDGPU_COMP_DIR
 
         print_msg "Cleaning up amdgpu components...Complete"
+    fi
+
+    if [ -d $GRAPHICS_COMP_DIR ]; then
+        print_msg "Cleaning up graphics components..."
+
+        $SUDO rm -rf $GRAPHICS_COMP_DIR
+
+        print_msg "Cleaning up graphics components...Complete"
+    fi
+
+    if [ -d $INSTALLER_TMP_DIR ]; then
+        print_msg "Cleaning up temporary files..."
+
+        $SUDO rm -rf $INSTALLER_TMP_DIR
+
+        print_msg "Cleaning up temporary files...Complete"
     fi
 
     # Remove any installer scripts

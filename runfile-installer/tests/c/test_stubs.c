@@ -23,7 +23,7 @@
 /*
  * test_stubs.c
  *
- * Provides definitions for the five global config pointers that are normally
+ * Provides definitions for the global config pointers that are normally
  * owned and initialised by rocm_ui.c.  In the production binary, rocm_ui.c
  * stack-allocates an OFFLINE_INSTALL_CONFIG and points all five globals at it.
  *
@@ -44,3 +44,4 @@ ROCM_MENU_CONFIG       *g_pRocmConfig   = NULL;
 DRIVER_MENU_CONFIG     *g_pDriverConfig = NULL;  /* needed when driver_menu.c is added */
 POST_MENU_CONFIG       *g_pPostConfig   = NULL;  /* needed when post_menu.c is added   */
 PRE_MENU_CONFIG        *g_pPreConfig    = NULL;  /* needed when pre_menu.c is added     */
+EXTRAS_MENU_CONFIG     *g_pExtrasConfig = NULL;  /* needed when extras_menu.c is added  */

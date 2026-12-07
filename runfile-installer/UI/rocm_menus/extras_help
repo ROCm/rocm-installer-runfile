@@ -1,0 +1,20 @@
+[H1]Extra Packages:
+
+[H2]Install Graphics
+  Enable/Disable the install of the AMD graphics libraries (amdgpu-lib):
+  the AMD build of the Mesa user-space graphics stack (OpenGL, EGL, GBM
+  and VA-API) and the AMD packages it depends on. It is optional and
+  independent of the ROCm and driver installs: graphics can be installed
+  by itself.
+
+  Third-party dependencies are installed from the OS package
+  repositories (network access required). To install them beforehand,
+  use the Graphics option in the Pre-Install Configuration menu.
+
+  Graphics is for Radeon/Ryzen GPUs only. It is not available (greyed
+  out) when:
+    - the OS is not Ubuntu 24.04/26.04 or RHEL 9/10,
+    - the detected GPU, or the device selected in the ROCm Options menu
+      when ROCm install is enabled, is not a Radeon/Ryzen GPU.
+
+  To remove graphics, run the installer with uninstall-graphics.

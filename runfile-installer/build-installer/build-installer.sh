@@ -53,6 +53,7 @@ EXTRACT_TYPE_DEB="nocontent"
 EXTRACT_ROCM="yes"
 EXTRACT_AMDGPU="yes"
 EXTRACT_AMDGPU_MODE="all"
+EXTRACT_GRAPHICS="yes"
 
 # AlmaLinux 8.10 (EL8) requires specific makeself options
 MAKESELF_OPT="--notemp --threads $(nproc)"
@@ -90,6 +91,7 @@ Usage: $PROG [options]
     noextract            = Disable package extraction (also disables compression automatically).
     norocm               = Disable ROCm package extraction.
     noamdgpu             = Disable AMDGPU package extraction.
+    nographics           = Disable graphics (amdgpu-lib) bundle.
     noextractcontent     = Disable package extraction content. (Extract only deps and scriptlets)
     noextractcontentdeb  = Disable DEB package extraction content. (Extract only deps and scriptlets)
     extractcontentdeb    = Enable DEB package extraction content. (Extract deps, scriptlets, and content)
@@ -492,6 +494,36 @@ print_directory_size() {
     fi
 }
 
+# Ryzen APU gfx archs (the single definition). The installer and the UI read the list from
+# component-rocm/deps/ryzen-apu-archs.txt: a detected Ryzen APU gets the OEM kernel package added to the
+# ROCm dependencies on Ubuntu 24.04 and a warning before an amdgpu driver install.
+RYZEN_APU_GFX=(gfx1103 gfx1150 gfx1151 gfx1152 gfx1153)
+
+write_ryzen_apu_list() {
+    local deps_dir="../rocm-installer/component-rocm/deps"
+    local list_file="$deps_dir/ryzen-apu-archs.txt"
+    local gfx
+
+    # Nothing to write for a build without ROCm content
+    if [[ ! -d "../rocm-installer/component-rocm" ]]; then
+        return 0
+    fi
+
+    mkdir -p "$deps_dir"
+    {
+        echo "# Ryzen APU gfx archs"
+        echo "# Auto-generated during the build (build-installer.sh, RYZEN_APU_GFX)."
+        echo "# One architecture per line (gfxXYZ). A detected Ryzen APU gets the OEM kernel added to the ROCm"
+        echo "# dependencies on Ubuntu 24.04, and a warning before an amdgpu driver install."
+        echo
+        for gfx in "${RYZEN_APU_GFX[@]}"; do
+            echo "$gfx"
+        done
+    } > "$list_file"
+
+    echo "  Written: $list_file"
+}
+
 generate_component_lists() {
     echo -------------------------------------------------------------
     echo Generating GFX architecture lists from GFX_FAMILY_MAP...
@@ -610,9 +642,96 @@ EOF
     echo "  Written: $gfx_lists_file"
 }
 
+# SIZEINFO: sizes (KB) measured while the content is still uncompressed, one "key=value" line each.
+# The installer reads it for its disk space checks (never sourced: keys have dots and dashes).
+#   UNCOMPRESSED_TOTAL_KB=<n>      the whole tree: the worst case of "noexec"
+#   ARCHIVE_KB.<archive>=<n>       what extracting a content archive writes
+#                                  (content-base, content-<family>, tests-<family>, content-amdgpu)
+#   DIR_KB.<dir>=<n>               upper bound of what installing from a content directory copies
+#                                  (base, gfx1201, ...)
+SIZEINFO_FILE="../rocm-installer/SIZEINFO"
+
+sizeinfo_put() {
+    echo "$1=$2" >> "$SIZEINFO_FILE"
+}
+
+sizeinfo_get() {
+    awk -F= -v key="$1" '$1 == key { value = $2 } END { print value }' "$SIZEINFO_FILE" 2> /dev/null
+}
+
+# "noexec" needs the packed payload (archives stay) plus every archive extracted next to it:
+# measure the whole uncompressed tree before it is compressed. This also starts a new SIZEINFO.
+record_uncompressed_size() {
+    local total_kb
+    total_kb=$(du -sk ../rocm-installer 2>/dev/null | awk '{print $1}')
+    if [[ -n "$total_kb" ]]; then
+        echo "UNCOMPRESSED_TOTAL_KB=$total_kb" > "$SIZEINFO_FILE"
+        echo "Recorded uncompressed content size: $total_kb KB"
+    fi
+}
+
+# Sizes for the disk space checks of a normal install. Called after the tests are compressed (they
+# are removed from the arch directories into their own archives) and before the rest is compressed.
+# The archive of a GFX family holds every arch directory of that family (same grouping as
+# compress_gfx), the base archive the base directory, the amdgpu archive all of its content.
+record_archive_sizes() {
+    local content="../rocm-installer/component-rocm/content" dir name family kb
+    local -A family_kb=()
+
+    if [[ -d "$content" ]]; then
+        for dir in "$content"/*/; do
+            [[ -d "$dir" ]] || continue
+            name=$(basename "$dir")
+            kb=$(du -sk "$dir" 2>/dev/null | awk '{print $1}')
+            [[ -n "$kb" ]] || continue
+
+            sizeinfo_put "DIR_KB.$name" "$kb"
+            if [[ "$name" == "base" ]]; then
+                sizeinfo_put "ARCHIVE_KB.content-base" "$kb"
+            else
+                family=$(get_coarse_family "$name")
+                family_kb[$family]=$(( ${family_kb[$family]:-0} + kb ))
+            fi
+        done
+
+        for family in "${!family_kb[@]}"; do
+            sizeinfo_put "ARCHIVE_KB.content-$family" "${family_kb[$family]}"
+        done
+    fi
+
+    if [[ -d "../rocm-installer/component-amdgpu/content" ]]; then
+        kb=$(du -sk "../rocm-installer/component-amdgpu/content" 2>/dev/null | awk '{print $1}')
+        [[ -n "$kb" ]] && sizeinfo_put "ARCHIVE_KB.content-amdgpu" "$kb"
+    fi
+
+    echo "Recorded archive sizes for the disk space checks: $(grep -c '^ARCHIVE_KB\.' "$SIZEINFO_FILE" 2>/dev/null) archive(s), $(grep -c '^DIR_KB\.' "$SIZEINFO_FILE" 2>/dev/null) content dir(s)"
+}
+
+# Print the worst-case disk space (KB) for extracting everything with "noexec":
+#   packed payload (archives stay) + uncompressed content + margin (2% + 1 GiB for filesystem
+#   block rounding and the target directory itself).
+calc_worst_case_kb() {
+    local payload_kb uncompressed_kb=0 worst_kb
+
+    payload_kb=$(du -sk ../rocm-installer 2>/dev/null | awk '{print $1}')
+
+    if [[ -f "$SIZEINFO_FILE" ]]; then
+        uncompressed_kb=$(sizeinfo_get UNCOMPRESSED_TOTAL_KB)
+        uncompressed_kb=${uncompressed_kb:-0}
+    fi
+
+    worst_kb=$(( ${payload_kb:-0} + uncompressed_kb ))
+    echo $(( worst_kb + worst_kb / 50 + 1048576 ))
+}
+
 generate_headers() {
     echo -------------------------------------------------------------
     echo Generating makeself header with embedded component lists...
+
+    local worst_case_kb worst_case_gb
+    worst_case_kb=$(calc_worst_case_kb)
+    worst_case_gb=$(( (worst_case_kb + 1048575) / 1048576 ))
+    echo "Worst-case disk space for noexec: $worst_case_kb KB (about $worst_case_gb GB)"
 
     # Generate makeself header (used for all AlmaLinux versions)
     if [ -f "rocm-makeself-header-pre.sh.template" ]; then
@@ -624,6 +743,13 @@ generate_headers() {
 
         # Replace COMPONENTS_LIST
         sed -i "s|@@COMPONENTS_LIST@@|$COMPO_LIST|g" rocm-makeself-header-pre.sh.tmp
+
+        # Replace the worst-case disk space for noexec (KB for the check, GB for the help text)
+        sed -i -e "s|@@WORST_CASE_KB@@|$worst_case_kb|g" -e "s|@@WORST_CASE_GB@@|$worst_case_gb|g" rocm-makeself-header-pre.sh.tmp
+        if grep -q '@@WORST_CASE_' rocm-makeself-header-pre.sh.tmp; then
+            echo "ERROR: worst-case disk space placeholder was not replaced in the makeself header!"
+            exit 1
+        fi
 
         mv rocm-makeself-header-pre.sh.tmp rocm-makeself-header-pre.sh
         chmod +x rocm-makeself-header-pre.sh
@@ -876,7 +1002,7 @@ install_tools_el(){
         makeself_version=${makeself_version#Makeself version }
 
         if [[ "$(printf '%s\n' "$makeself_version_min" "$makeself_version" | sort -V | head -n1)" = "$makeself_version_min" ]]; then
-            MAKESELF_OPT_CLEANUP+="--cleanup ../rocm-installer/cleanup-install.sh"
+            MAKESELF_OPT_CLEANUP+="--cleanup ./cleanup-install.sh"
             echo Enabling cleanup script support.
         fi
     else
@@ -975,7 +1101,7 @@ extract_rocm_packages_deb() {
         fi
 
         # shellcheck disable=SC2086  # extractor_args_deb intentionally unquoted for word splitting
-        PACKAGE_ROCM_DIR="$PWD/packages-rocm-deb" EXTRACT_FORMAT=deb EXTRACT_GRAPHICS_VER="$PULL_CONFIG_GRAPHICS_VER" ./package-extractor-debs-nodpkg.sh $extractor_args_deb
+        PACKAGE_ROCM_DIR="$PWD/packages-rocm-deb" EXTRACT_FORMAT=deb ./package-extractor-debs-nodpkg.sh $extractor_args_deb
         extract_status=$?
     else
         # On DEB-based systems, use standard extractor
@@ -986,7 +1112,7 @@ extract_rocm_packages_deb() {
         fi
 
         # shellcheck disable=SC2086  # extractor_args_deb intentionally unquoted for word splitting
-        PACKAGE_ROCM_DIR="$PWD/packages-rocm-deb" EXTRACT_FORMAT=deb EXTRACT_GRAPHICS_VER="$PULL_CONFIG_GRAPHICS_VER" ./package-extractor-debs.sh $extractor_args_deb
+        PACKAGE_ROCM_DIR="$PWD/packages-rocm-deb" EXTRACT_FORMAT=deb ./package-extractor-debs.sh $extractor_args_deb
         extract_status=$?
     fi
 
@@ -1017,7 +1143,7 @@ extract_amdgpu_packages_deb() {
     fi
 
     # Extract the AMDGPU packages to component-amdgpu/<DISTRO_TAG>
-    if ! PACKAGE_AMDGPU_DIR="$PWD/$AMDGPU_PKG_DIR" EXTRACT_FORMAT=deb EXTRACT_GRAPHICS_VER="$PULL_CONFIG_GRAPHICS_VER" ./package-extractor-debs.sh amdgpu ext-amdgpu="${EXTRACT_DIR}/component-amdgpu/${DISTRO_TAG}"; then
+    if ! PACKAGE_AMDGPU_DIR="$PWD/$AMDGPU_PKG_DIR" EXTRACT_FORMAT=deb ./package-extractor-debs.sh amdgpu ext-amdgpu="${EXTRACT_DIR}/component-amdgpu/${DISTRO_TAG}"; then
         echo -e "\e[31mFailed extraction of AMDGPU DEB packages.\e[0m"
         exit 1
     fi
@@ -1061,7 +1187,7 @@ extract_rocm_packages_rpm() {
     fi
 
     # shellcheck disable=SC2086  # extractor_args intentionally unquoted for word splitting
-    if ! PACKAGE_ROCM_DIR="$PWD/packages-rocm-rpm" EXTRACT_FORMAT=rpm EXTRACT_GRAPHICS_VER="$PULL_CONFIG_GRAPHICS_VER" EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS="${EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS:-0}" ./package-extractor-rpms.sh $extractor_args; then
+    if ! PACKAGE_ROCM_DIR="$PWD/packages-rocm-rpm" EXTRACT_FORMAT=rpm EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS="${EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS:-0}" ./package-extractor-rpms.sh $extractor_args; then
         echo -e "\e[31mFailed extraction of ROCm RPM packages.\e[0m"
         exit 1
     fi
@@ -1084,7 +1210,7 @@ extract_amdgpu_packages_rpm() {
     fi
 
     # Extract the AMDGPU packages to component-amdgpu/<DISTRO_TAG>
-    if ! PACKAGE_AMDGPU_DIR="$PWD/$AMDGPU_PKG_DIR" EXTRACT_FORMAT=rpm EXTRACT_GRAPHICS_VER="$PULL_CONFIG_GRAPHICS_VER" EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS="${EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS:-0}" ./package-extractor-rpms.sh amdgpu ext-amdgpu="${EXTRACT_DIR}/component-amdgpu/${DISTRO_TAG}"; then
+    if ! PACKAGE_AMDGPU_DIR="$PWD/$AMDGPU_PKG_DIR" EXTRACT_FORMAT=rpm EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS="${EXTRACT_FORCE_AUTO_RESOLVE_SOLIBS:-0}" ./package-extractor-rpms.sh amdgpu ext-amdgpu="${EXTRACT_DIR}/component-amdgpu/${DISTRO_TAG}"; then
         echo -e "\e[31mFailed extraction of AMDGPU RPM packages.\e[0m"
         exit 1
     fi
@@ -1186,6 +1312,59 @@ extract_packages_amdgpu() {
     fi
 }
 
+extract_packages_graphics() {
+    # Graphics (amdgpu-lib) packages are not extracted: the pulled repo (packages + signed
+    # metadata) is copied as-is to component-graphics/<tag>, where the installer uses it as a
+    # local repository. The packages keep their own dependency information.
+    echo "Preparing graphics packages..."
+
+    # Always start clean: a stale component-graphics from a previous build must not be shipped
+    # when graphics is disabled or not pulled for this build
+    local gfx_dest="${EXTRACT_DIR}/component-graphics"
+    rm -rf "$gfx_dest"
+
+    if [ "$EXTRACT_GRAPHICS" != "yes" ]; then
+        echo "Graphics bundle disabled."
+        return 0
+    fi
+
+    if [ ! -d "packages-graphics" ]; then
+        echo "No packages-graphics directory found: graphics not included in this build."
+        return 0
+    fi
+
+    local gfx_dirs=(packages-graphics/*/)
+    if [ ! -d "${gfx_dirs[0]}" ]; then
+        echo "No distro subdirectories in packages-graphics/: graphics not included in this build."
+        return 0
+    fi
+
+    mkdir -p "$gfx_dest" || exit 1
+
+    local gfx_dir distro_tag
+    for gfx_dir in "${gfx_dirs[@]}"; do
+        gfx_dir="${gfx_dir%/}"
+        distro_tag="$(basename "$gfx_dir")"
+        echo "Copying graphics packages: $gfx_dir -> component-graphics/${distro_tag}"
+        if ! cp -a "$gfx_dir" "${gfx_dest}/${distro_tag}"; then
+            echo -e "\e[31mFailed to copy graphics packages for ${distro_tag}.\e[0m"
+            exit 1
+        fi
+        print_directory_size "${gfx_dest}/${distro_tag}" "component-graphics/${distro_tag}"
+    done
+
+    # Version/build number of the graphics pull: setup-installer.sh records it (also covers
+    # pullgraphics= on the command line); fall back to the config file value
+    if [ -s "../build-config/graphics_version.txt" ]; then
+        cp "../build-config/graphics_version.txt" "${gfx_dest}/graphics_version.txt"
+    elif [ -n "$PULL_CONFIG_GRAPHICS_BUILD_NUM" ]; then
+        echo "$PULL_CONFIG_GRAPHICS_BUILD_NUM" > "${gfx_dest}/graphics_version.txt"
+    fi
+
+    echo "Graphics package preparation complete."
+    print_directory_size "$gfx_dest" "component-graphics (total)"
+}
+
 extract_packages() {
     echo -------------------------------------------------------------
     echo Running Package Extractor...
@@ -1198,6 +1377,9 @@ extract_packages() {
 
         # Extract AMDGPU packages
         extract_packages_amdgpu
+
+        # Prepare graphics packages (copy only)
+        extract_packages_graphics
 
         popd || exit
     else
@@ -1383,6 +1565,7 @@ compress_tests() {
         # Calculate source size
         local source_size_kb
         source_size_kb=$(du -sk "${family_test_dirs[@]}" 2>/dev/null | awk '{s+=$1} END {print s}')
+        sizeinfo_put "ARCHIVE_KB.tests-${family}" "$source_size_kb"
 
         echo "    Source: ${#family_test_dirs[@]} test package(s) ($(format_size $((source_size_kb * 1024))))"
 
@@ -1417,7 +1600,13 @@ compress_tests() {
         # Stop progress monitor
         kill $progress_pid 2>/dev/null
         wait $progress_pid 2>/dev/null
-        trap - EXIT INT TERM
+        trap - INT TERM
+        # Restore the build log message on exit (set at script start)
+        if [[ -n "$BUILD_CURRENT_LOG" ]]; then
+            trap 'echo "Build log stored in: ${BUILD_CURRENT_LOG}"' EXIT
+        else
+            trap - EXIT
+        fi
 
         if [[ $success -eq 0 ]]; then
             echo ""
@@ -1811,6 +2000,21 @@ build_installer() {
 # Record start time
 BUILD_START_TIME=$(date +%s)
 
+# Logging: capture all console output to a log file (not for help)
+case " $* " in
+    *" help "*|*" -h "*|*" --help "*) ;;
+    *)
+        BUILD_LOGS_DIR="$PWD/logs"
+        mkdir -p "${BUILD_LOGS_DIR}"
+        BUILD_CURRENT_LOG="${BUILD_LOGS_DIR}/build_$(date +%Y%m%d-%H%M%S).log"
+        exec > >(tee -a "${BUILD_CURRENT_LOG}") 2>&1
+        echo "Started: $(date)  Host: $(hostname)  User: $(id -un)"
+        echo "Command: $0 $*"
+        echo "Build log: ${BUILD_CURRENT_LOG}"
+        trap 'echo "Build log stored in: ${BUILD_CURRENT_LOG}"' EXIT
+        ;;
+esac
+
 echo ==============================
 echo BUILD INSTALLER
 echo ==============================
@@ -1855,6 +2059,11 @@ do
     noamdgpu)
         echo "Disabling AMDGPU package extraction."
         EXTRACT_AMDGPU="no"
+        shift
+        ;;
+    nographics)
+        echo "Disabling graphics bundle."
+        EXTRACT_GRAPHICS="no"
         shift
         ;;
     noextractcontent)
@@ -1977,6 +2186,11 @@ write_version
 
 # Compress packages if hybrid mode is enabled and compression not disabled
 if [[ "$HYBRID_COMPRESSION" == "yes" ]] && [[ "$BUILD_COMPRESS" == "yes" ]]; then
+    # Size of everything the "noexec" option restores (all component archives are extracted and
+    # kept): measured before compression. Kept in SIZEINFO so a header-only rebuild (noextract)
+    # still embeds the right worst-case disk space requirement.
+    record_uncompressed_size
+
     compress_setup
 
     # Compress test packages only if BUILD_WITH_TESTS is enabled
@@ -1988,6 +2202,8 @@ if [[ "$HYBRID_COMPRESSION" == "yes" ]] && [[ "$BUILD_COMPRESS" == "yes" ]]; the
         echo "-------------------------------------------------------------"
     fi
 
+    record_archive_sizes
+
     compress_components
 elif [[ "$BUILD_COMPRESS" == "no" ]]; then
     echo "-------------------------------------------------------------"
@@ -1995,8 +2211,15 @@ elif [[ "$BUILD_COMPRESS" == "no" ]]; then
     echo "-------------------------------------------------------------"
 fi
 
+# A full (re)extraction that is not compressed has no archives: drop a stale size record from an
+# earlier compressed build (a header-only rebuild with noextract keeps it)
+if [[ "$BUILD_EXTRACT" == "yes" ]] && ! { [[ "$HYBRID_COMPRESSION" == "yes" ]] && [[ "$BUILD_COMPRESS" == "yes" ]]; }; then
+    rm -f "$SIZEINFO_FILE"
+fi
+
 # Generate component lists and headers
 generate_component_lists
+write_ryzen_apu_list
 generate_headers
 
 # Build the UI

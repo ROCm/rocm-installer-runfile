@@ -55,6 +55,16 @@ typedef enum _DISTRO_TYPE
     eDISTRO_TYPE_SLE,       // Suse-based
 }DISTRO_TYPE;
 
+// Why the graphics (amdgpu-lib) install is not available (GRAPHICS_OK = available)
+typedef enum _GRAPHICS_BLOCK
+{
+    GRAPHICS_OK = 0,
+    GRAPHICS_BLOCK_NOT_MULTIARCH,       // only multi-arch builds offer graphics
+    GRAPHICS_BLOCK_DISTRO,              // distro/version not supported
+    GRAPHICS_BLOCK_NO_BUNDLE,           // no graphics bundle for this distro in the installer
+    GRAPHICS_BLOCK_INSTINCT_GPU,        // an Instinct GPU is detected/selected
+}GRAPHICS_BLOCK;
+
 // ROCm/Driver install types
 typedef enum _INTSTALL_TYPE
 {

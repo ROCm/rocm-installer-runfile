@@ -34,10 +34,11 @@ DEPS=
 
 USE_ROCM=0
 USE_AMDGPU=0
-USE_GRAPHICS=0      # Flag for graphics use case (amdgpu-lib)
+USE_GRAPHICS=0      # Graphics (amdgpu-lib) dependencies: handled by graphics-installer.sh
 
-# GFX-specific and graphics dependencies
-INSTALL_GFX=""      # GFX architecture for kernel deps (e.g., gfx1150)
+# GFX-specific dependencies
+INSTALL_GFX=""      # GFX architecture given with gfx= (not used for the OEM kernel decision)
+OEM_KERNEL_DEP="linux-oem-24.04d"   # OEM kernel package: Ubuntu 24.04 + a detected Ryzen APU (ROCM_RYZEN_APU=1)
 
 MISSING_DEPS=
 MISSING_DEPS_COUNT=0
@@ -149,34 +150,6 @@ os_release() {
     if [[ "$DISTRO_PACKAGE_MGR" == "zypper" ]]; then
         INSTALLER_DEPS_SLES="update-alternatives findutils"
     fi
-}
-
-get_os_codename() {
-    # Get Ubuntu codename for graphics repo
-    # Supported: Ubuntu 24.04 (noble), Ubuntu 26.04 (resolute)
-
-    case "$DISTRO_NAME" in
-        ubuntu)
-            # For Ubuntu, use the actual codename
-            if [[ -r /etc/os-release ]]; then
-                local codename
-                codename=$(awk -F= '/^VERSION_CODENAME=/{print $2}' /etc/os-release | tr -d '"')
-                if [[ -n "$codename" ]]; then
-                    echo "$codename"
-                    return 0
-                fi
-            fi
-            # Fallback for Ubuntu based on version
-            case "$DISTRO_VER" in
-                26.04) echo "resolute" ;;
-                24.04) echo "noble" ;;
-                *) echo "unknown" ;;
-            esac
-            ;;
-        *)
-            echo "unknown"
-            ;;
-    esac
 }
 
 os_checks() {
@@ -524,11 +497,11 @@ get_package_from_provides_dnf() {
     # Matched from:
     # Provide    : capability
 
-    # Filter out status messages (Updating, Last metadata, etc.) then look for package lines
-    # Status messages to exclude: "Updating...", "Last metadata...", etc.
+    # Only accept package lines ("name-version-release.arch : Summary").
+    # Other output must not be parsed as a package name, e.g. "Not root, Subscription Management
+    # repositories not updated", repo download progress lines, or "Error: No matches found...".
     providing_package=$(dnf provides "$capability" 2>/dev/null | \
-        grep -vE "^(Updating|Last metadata|Repo|Matched from|Provide)" | \
-        grep -E "^[a-zA-Z0-9]" | \
+        grep -E "^[^[:space:]]+\.[A-Za-z0-9_]+[[:space:]]+:[[:space:]]" | \
         head -1 | \
         awk '{print $1}' | \
         sed 's/-[0-9].*//')
@@ -1316,6 +1289,36 @@ check_installed_kernel_packages() {
     echo Checking Kernel Packages...Complete.
 }
 
+process_oem_kernel_dep() {
+    # Add the OEM kernel package (OEM_KERNEL_DEP) to the ROCm deps: Ubuntu 24.04 + a detected Ryzen APU only.
+    # In list-only mode it is added to the list; otherwise it is checked and added to the missing list if
+    # not installed. Nothing is added (and nothing is said) in any other case.
+    if [[ "${ROCM_RYZEN_APU:-0}" != "1" || "$DISTRO_NAME" != "ubuntu" || "$DISTRO_VER" != "24.04" ]]; then
+        return 0
+    fi
+
+    echo "------------------------------------"
+    echo "Ryzen APU detected on Ubuntu 24.04: adding the OEM kernel ($OEM_KERNEL_DEP) to the ROCm dependencies."
+
+    # Skip if the package is already in the list
+    if [[ ",${MISSING_DEPS// /}," == *",$OEM_KERNEL_DEP,"* ]]; then
+        return 0
+    fi
+
+    DEPS_COUNT=$((DEPS_COUNT+1))
+
+    if [[ $DEPS_LIST_ONLY == 1 ]]; then
+        MISSING_DEPS="$MISSING_DEPS $OEM_KERNEL_DEP,"
+        MISSING_DEPS_COUNT=$((MISSING_DEPS_COUNT+1))
+    elif check_dep_version_installed "$OEM_KERNEL_DEP"; then
+        echo -e "$OEM_KERNEL_DEP : \e[32mINSTALLED\e[0m"
+    else
+        echo -e "$OEM_KERNEL_DEP : \e[31mNOT INSTALLED\e[0m"
+        MISSING_DEPS+="$OEM_KERNEL_DEP, "
+        MISSING_DEPS_COUNT=$((MISSING_DEPS_COUNT+1))
+    fi
+}
+
 process_installer_deps() {
     # Add the installer prerequisites (INSTALLER_DEPS) and the SLES-only extra packages
     # (INSTALLER_DEPS_SLES) to the deps list.
@@ -1355,33 +1358,6 @@ process_installer_deps() {
     if [[ $DEPS_LIST_ONLY == 0 ]]; then
         echo Checking Installer Dependencies...Complete.
     fi
-}
-
-check_installed_graphics_packages() {
-    local graphics_deps_file="$1"
-
-    echo "------------------------------------"
-    echo Checking Graphics Packages...
-
-    while IFS= read -r pkg; do
-        if [[ -n "$pkg" ]]; then
-            check_dep_version_installed "$pkg"
-            status=$?
-
-            if [ $status -eq 0 ]; then
-                echo -e "$pkg : \e[32mINSTALLED\e[0m"
-            else
-                if [[ "$MISSING_DEPS" != *"$pkg"* ]]; then
-                    echo -e "$pkg : \e[31mNOT INSTALLED\e[0m"
-                    MISSING_DEPS+="$pkg, "
-                    MISSING_DEPS_COUNT=$((MISSING_DEPS_COUNT+1))
-                fi
-            fi
-            DEPS_COUNT=$((DEPS_COUNT+1))
-        fi
-    done < "$graphics_deps_file"
-
-    echo Checking Graphics Packages...Complete.
 }
 
 check_installed_dep_packages() {
@@ -2123,172 +2099,6 @@ read_deps() {
     print_str "Read Dependency Configuration...Complete."
 }
 
-setup_graphics_repo() {
-    echo "------------------------------------"
-    echo "Setting up Graphics repo..."
-
-    # Read graphics version from file created by package extractor
-    local graphics_version_file="$PWD/component-rocm${CHROOT_SUFFIX}/deps/graphics/graphics_version.txt"
-
-    if [[ ! -f "$graphics_version_file" ]]; then
-        print_err "Graphics version file not found: $graphics_version_file"
-        return 1
-    fi
-
-    local graphics_version
-    graphics_version=$(cat "$graphics_version_file")
-    echo "Graphics version: $graphics_version"
-
-    if [[ $PACKAGE_TYPE == "deb" ]]; then
-        # Ubuntu setup
-        # Supported: Ubuntu 24.04 (noble), Ubuntu 26.04 (resolute)
-
-        # Check for unsupported distros
-        if [[ "$DISTRO_NAME" != "ubuntu" ]]; then
-            print_err "Graphics support is not available for ${DISTRO_NAME}"
-            return 1
-        fi
-
-        # Check for unsupported Ubuntu versions
-        case "$DISTRO_VER" in
-            24.04|26.04)
-                # Supported versions
-                ;;
-            *)
-                print_err "Graphics support is not available for Ubuntu ${DISTRO_VER}"
-                print_err "Graphics is only supported for Ubuntu 24.04 and 26.04"
-                return 1
-                ;;
-        esac
-
-        # Get codename (noble, jammy, etc.)
-        local distro_codename
-        distro_codename=$(get_os_codename)
-
-        echo "Installing GPG key..."
-        $SUDO mkdir -p --mode=0755 /etc/apt/keyrings
-        wget https://repo.radeon.com/rocm/rocm.gpg.key -O - 2>/dev/null | gpg --dearmor | $SUDO tee /etc/apt/keyrings/rocm.gpg > /dev/null
-
-        echo "Creating graphics repository file..."
-        $SUDO tee /etc/apt/sources.list.d/amdgpu-graphics.list > /dev/null <<EOF
-deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/graphics/${graphics_version}/ubuntu ${distro_codename} main
-EOF
-
-        echo "Updating package lists..."
-        $SUDO apt-get update > /dev/null 2>&1
-
-    elif [[ $PACKAGE_TYPE == "rpm" ]]; then
-        # RPM-based setup (RHEL, Rocky, AlmaLinux, SLES, Amazon Linux)
-        local distro_type
-        local distro_path
-
-        # Check for unsupported distros
-        if [[ "$DISTRO_NAME" != "rhel" ]]; then
-            print_err "Graphics support is not available for ${DISTRO_NAME}"
-            return 1
-        fi
-
-        # RHEL-specific version checks
-        # Graphics support only for RHEL 9.8 and 10.2
-        distro_type="el"
-        case "$DISTRO_VER" in
-            9.8)
-                # RHEL 9.8 supported
-                distro_path="${distro_type}/${DISTRO_VER}"
-                ;;
-            10.2)
-                # RHEL 10.2 supported
-                distro_path="${distro_type}/${DISTRO_VER}"
-                ;;
-            *)
-                print_err "Graphics support is not available for RHEL ${DISTRO_VER}"
-                print_err "Graphics is only supported for RHEL 9.8 and 10.2"
-                return 1
-                ;;
-        esac
-
-        # Setup repo based on package manager (dnf vs zypper)
-        if [ "$DISTRO_PACKAGE_MGR" == "dnf" ]; then
-            # DNF-based (RHEL, Rocky, Oracle, Amazon Linux) use /etc/yum.repos.d/
-            echo "Creating graphics repository file..."
-            $SUDO tee /etc/yum.repos.d/amdgpu-graphics.repo > /dev/null <<EOF
-[amdgraphics]
-name=AMD Graphics ${graphics_version} repository
-baseurl=https://repo.radeon.com/graphics/${graphics_version}/${distro_path}/main/x86_64/
-enabled=1
-priority=50
-gpgcheck=1
-gpgkey=https://repo.radeon.com/rocm/rocm.gpg.key
-EOF
-
-            echo "Cleaning package cache..."
-            $SUDO dnf clean all > /dev/null 2>&1
-        else
-            # SLES uses zypper with repos in /etc/zypp/repos.d/
-            echo "Creating graphics repository file..."
-            $SUDO tee /etc/zypp/repos.d/amdgpu-graphics.repo > /dev/null <<EOF
-[amdgraphics]
-name=AMD Graphics ${graphics_version} repository
-baseurl=https://repo.radeon.com/graphics/${graphics_version}/${distro_path}/main/x86_64/
-enabled=1
-priority=50
-gpgcheck=1
-gpgkey=https://repo.radeon.com/rocm/rocm.gpg.key
-type=rpm-md
-EOF
-
-            echo "Cleaning package cache..."
-            $SUDO zypper --gpg-auto-import-keys refresh > /dev/null 2>&1
-        fi
-    fi
-
-    echo "Graphics repo setup complete."
-    echo "------------------------------------"
-}
-
-cleanup_graphics_repo() {
-    echo "------------------------------------"
-    echo "Cleaning up Graphics repo..."
-
-    if [[ $PACKAGE_TYPE == "deb" ]]; then
-        # Remove repo list file
-        if [[ -f /etc/apt/sources.list.d/amdgpu-graphics.list ]]; then
-            echo "Removing graphics repo list..."
-            $SUDO rm /etc/apt/sources.list.d/amdgpu-graphics.list
-        fi
-
-        # Note: We don't remove the GPG key as it might be used by other ROCm repos
-
-        echo "Updating package lists..."
-        $SUDO apt-get update > /dev/null 2>&1
-
-    elif [[ $PACKAGE_TYPE == "rpm" ]]; then
-        # Remove repo file based on package manager
-        if [ "$DISTRO_PACKAGE_MGR" == "dnf" ]; then
-            # DNF-based (RHEL, Rocky, Oracle, Amazon Linux)
-            if [[ -f /etc/yum.repos.d/amdgpu-graphics.repo ]]; then
-                echo "Removing graphics repo file..."
-                $SUDO rm /etc/yum.repos.d/amdgpu-graphics.repo
-            fi
-
-            echo "Cleaning package cache..."
-            $SUDO dnf clean all > /dev/null 2>&1
-        else
-            # SLES uses zypper with repos in /etc/zypp/repos.d/
-            if [[ -f /etc/zypp/repos.d/amdgpu-graphics.repo ]]; then
-                echo "Removing graphics repo file..."
-                $SUDO rm /etc/zypp/repos.d/amdgpu-graphics.repo
-            fi
-
-            echo "Cleaning package cache..."
-            $SUDO zypper refresh > /dev/null 2>&1
-        fi
-    fi
-
-    echo "Graphics repo cleanup complete."
-    echo "------------------------------------"
-}
-
 build_dependencies_list_for_compo() {
     local compo_type=$1
     echo "------------------------------------"
@@ -2364,31 +2174,10 @@ build_dependencies_list_for_compo() {
         check_installed_dep_packages
     fi
 
-    # Add GFX-specific kernel dependencies if gfx= parameter was provided
-    # Note: OEM kernel (for APU GFX architectures) is only supported on Ubuntu 24.04
-    if [[ -n "$INSTALL_GFX" && "$compo_type" == "rocm" ]]; then
-        local gfx_deps_file="$deps_dir/deps/$INSTALL_GFX/required_deps_${INSTALL_GFX}.txt"
-
-        if [[ -f "$gfx_deps_file" ]]; then
-            # Check if this is Ubuntu 24.04 for OEM kernel support
-            if [[ "$DISTRO_NAME" == "ubuntu" && "$DISTRO_VER" == "24.04" ]]; then
-                print_str "GFX_DEPS_FILE = $gfx_deps_file"
-                DEPS_FILE="$gfx_deps_file"
-
-                if [[ $DEPS_LIST_ONLY == 1 ]]; then
-                    read_deps
-                else
-                    check_installed_dep_packages
-                fi
-            else
-                # OEM kernel only supported on Ubuntu 24.04 - show message to user
-                echo "GFX-specific kernel dependencies (OEM kernel) only supported on Ubuntu 24.04"
-                echo "Current OS: $DISTRO_NAME $DISTRO_VER - skipping kernel dependencies"
-            fi
-        else
-            # No GFX-specific deps for this architecture - this is normal
-            print_str "No GFX-specific dependencies for $INSTALL_GFX (file not found: $gfx_deps_file)"
-        fi
+    # OEM kernel: only on Ubuntu 24.04 and only if rocm-installer.sh detected a Ryzen APU (any detected GPU in
+    # ryzen-apu-archs.txt, ROCM_RYZEN_APU=1). gfx= does not matter.
+    if [[ "$compo_type" == "rocm" ]]; then
+        process_oem_kernel_dep
     fi
 
     # Add the installer prerequisites and SLES-only extra packages for the ROCm component
@@ -2400,6 +2189,63 @@ build_dependencies_list_for_compo() {
     if [[ $DEPS_LIST_ONLY == 0 && "$compo_type" == "amdgpu" ]]; then
         check_installed_kernel_packages
     fi
+}
+
+# Graphics (amdgpu-lib) third-party dependencies are worked out by graphics-installer.sh, at
+# install time, for the distro being installed on. This script only calls into it.
+
+merge_graphics_deps() {
+    # list/validate: add the graphics dependencies to the lists shown to the user
+    local mode="validate"
+    local out total name verbose_arg=""
+    [[ $DEPS_LIST_ONLY == 1 ]] && mode="list"
+    [[ $VERBOSE == 1 ]] && verbose_arg="verbose"
+
+    echo "------------------------------------"
+    echo "Checking Graphics dependencies..."
+
+    out=$(mktemp)
+    if [[ ! -f "$PWD/graphics-installer.sh" ]] || \
+       ! bash "$PWD/graphics-installer.sh" "deps=$mode" "out=$out" $verbose_arg; then
+        rm -f "$out" "${out}.total"
+        print_err "Failed to get the Graphics dependencies."
+        exit 1
+    fi
+
+    total=$(cat "${out}.total" 2>/dev/null)
+    [[ "$total" =~ ^[0-9]+$ ]] || total=0
+
+    while IFS= read -r name; do
+        [[ -z "$name" ]] && continue
+        # match whole entries only (an alternative "a | b" contains " b,")
+        if [[ ",$MISSING_DEPS" != *", $name,"* ]]; then
+            MISSING_DEPS="$MISSING_DEPS $name,"
+            MISSING_DEPS_COUNT=$((MISSING_DEPS_COUNT+1))
+        else
+            # already required by ROCm/amdgpu: do not count it twice
+            total=$((total-1))
+        fi
+    done < "$out"
+    DEPS_COUNT=$((DEPS_COUNT + total))
+    rm -f "$out" "${out}.total"
+
+    echo "Checking Graphics dependencies...Complete."
+}
+
+install_graphics_deps() {
+    local verbose_arg=""
+    [[ $VERBOSE == 1 ]] && verbose_arg="verbose"
+
+    echo "------------------------------------"
+    echo "Installing Graphics dependencies..."
+
+    if [[ ! -f "$PWD/graphics-installer.sh" ]] || \
+       ! bash "$PWD/graphics-installer.sh" deps=install-only $verbose_arg; then
+        print_err "Failed to install the Graphics dependencies."
+        exit 1
+    fi
+
+    echo "Installing Graphics dependencies...Complete."
 }
 
 build_dependencies_list() {
@@ -2424,53 +2270,9 @@ build_dependencies_list() {
         remove_deps_duplicates
     fi
 
-    # build the list of missing deps for graphics packages
-    if [[ $USE_GRAPHICS -eq 1 ]]; then
-        echo "------------------------------------"
-        print_str "Building Dependency List for: graphics"
-
-        # Determine the graphics deps directory and file using same logic as ROCm components
-        local graphics_deps_dir
-        local graphics_deps_suffix
-        local graphics_deps_file
-
-        if [ "$PACKAGE_TYPE" == "rpm" ]; then
-            # For RPM packages, always use component-rocm
-            graphics_deps_dir="$PWD/component-rocm"
-            graphics_deps_suffix="rpm"
-        else
-            # For DEB packages, check if component-rocm-deb exists (chroot mode)
-            # Otherwise fall back to component-rocm (native DEB system)
-            if [ -d "$PWD/component-rocm-deb" ]; then
-                graphics_deps_dir="$PWD/component-rocm-deb"
-            else
-                graphics_deps_dir="$PWD/component-rocm"
-            fi
-            graphics_deps_suffix="deb"
-        fi
-
-        graphics_deps_file="$graphics_deps_dir/deps/graphics/graphics_required_deps_${graphics_deps_suffix}.txt"
-
-        if [[ -f "$graphics_deps_file" ]]; then
-            print_str "GRAPHICS_DEPS_FILE = $graphics_deps_file"
-
-            # Setup graphics repository only when actually installing (not for list/validate)
-            if [[ $INSTALL_DEPS -eq 1 ]]; then
-                setup_graphics_repo
-            fi
-
-            if [[ $DEPS_LIST_ONLY == 1 ]]; then
-                # Just read and display graphics deps for list mode
-                DEPS_FILE="$graphics_deps_file"
-                read_deps
-            else
-                # Check graphics package installation status
-                check_installed_graphics_packages "$graphics_deps_file"
-            fi
-        else
-            print_err "Graphics dependencies file not found: $graphics_deps_file"
-            exit 1
-        fi
+    # add the graphics dependencies for list/validate (install is done by graphics-installer.sh)
+    if [[ $USE_GRAPHICS == 1 && $INSTALL_DEPS != 1 ]]; then
+        merge_graphics_deps
     fi
 
     print_deps
@@ -2714,15 +2516,16 @@ install_dependencies() {
             block_kernel_meta_packages_debian12
             $SUDO apt-get install "$installopt" $INSTALL_LIST
         elif [ $DISTRO_PACKAGE_MGR == "dnf" ]; then
-            $SUDO dnf install "$installopt" $INSTALL_LIST
+            # dnf fails the whole transaction if any package cannot be installed, so stop here
+            # rather than reporting the dependencies as installed
+            if ! $SUDO dnf install "$installopt" $INSTALL_LIST; then
+                print_err "Dependency install failed or was cancelled."
+                cleanup
+                exit 1
+            fi
         else
             $SUDO zypper install --oldpackage "$installopt" $INSTALL_LIST
         fi
-    fi
-
-    # Cleanup graphics repo if it was set up
-    if [[ $USE_GRAPHICS -eq 1 ]]; then
-        cleanup_graphics_repo
     fi
 
     cleanup
@@ -2783,6 +2586,11 @@ do
         USE_ROCM=1
         shift
         ;;
+    graphics)
+        echo "Using graphics dependencies."
+        USE_GRAPHICS=1
+        shift
+        ;;
     list)
         echo "Printing list of dependencies."
         DEPS_LIST_ONLY=1
@@ -2809,11 +2617,6 @@ do
         echo "Using GFX architecture: $INSTALL_GFX"
         shift
         ;;
-    graphics)
-        echo "Enabling graphics support (amdgpu-lib)"
-        USE_GRAPHICS=1
-        shift
-        ;;
     *)
         shift
         ;;
@@ -2836,7 +2639,13 @@ fi
 build_dependencies_list
 
 if [[ $INSTALL_DEPS == 1 ]]; then
-    install_dependencies
+    if [[ $USE_ROCM == 1 || $USE_AMDGPU == 1 ]]; then
+        install_dependencies
+    fi
+
+    if [[ $USE_GRAPHICS == 1 ]]; then
+        install_graphics_deps
+    fi
 fi
 
 exit 0

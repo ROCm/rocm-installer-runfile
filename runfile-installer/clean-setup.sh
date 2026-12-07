@@ -8,6 +8,7 @@
 #
 # Directory Structure (for reference):
 #   build-installer/        - Build scripts (setup-installer.sh, build-installer.sh)
+#   build-installer/logs/   - setup_*.log and build_*.log from the build scripts
 #   package-puller/         - Package download scripts and downloaded packages
 #   package-extractor/      - Downloaded packages (before extraction)
 #   rocm-installer/         - Extracted components (after extraction)
@@ -104,6 +105,18 @@ if [ $CLEAN_SETUP -eq 1 ]; then
         $SUDO rm -r package-puller/logs
     fi
 
+    # setup-installer.sh logs (build-installer/logs/setup_*.log)
+    for setup_log in build-installer/logs/setup_*.log; do
+        if [ -f "$setup_log" ]; then
+            echo -e "\e[93mRemoving: $setup_log\e[0m"
+            $SUDO rm "$setup_log"
+        fi
+    done
+    if [ -d "build-installer/logs" ] && [ -z "$(ls -A build-installer/logs 2>/dev/null)" ]; then
+        echo -e "\e[93mRemoving empty: build-installer/logs\e[0m"
+        $SUDO rmdir build-installer/logs
+    fi
+
     if [ -f "package-puller/epel-release-latest-10.noarch.rpm" ]; then
         echo -e "\e[93mRemoving: package-puller/epel-release-latest-10.noarch.rpm\e[0m"
         $SUDO rm package-puller/epel-release-latest-10.noarch.rpm*
@@ -131,6 +144,16 @@ if [ $CLEAN_SETUP -eq 1 ]; then
             $SUDO rm -r "$amdgpu_dir"
         fi
     done
+
+    if [ -d "package-extractor/packages-graphics" ]; then
+        echo -e "\e[93mRemoving: package-extractor/packages-graphics\e[0m"
+        $SUDO rm -r package-extractor/packages-graphics
+    fi
+
+    if [ -d "package-puller/packages/packages-graphics" ]; then
+        echo -e "\e[93mRemoving: package-puller/packages/packages-graphics\e[0m"
+        $SUDO rm -r package-puller/packages/packages-graphics
+    fi
 
     if [ -d "package-extractor/packages-rocm-deb" ]; then
         echo -e "\e[93mRemoving: package-extractor/packages-rocm-deb\e[0m"
@@ -209,6 +232,18 @@ if [ $CLEAN_BUILD -eq 1 ]; then
         $SUDO rm -r package-extractor/logs
     fi
 
+    # build-installer.sh logs (build-installer/logs/build_*.log)
+    for build_log in build-installer/logs/build_*.log; do
+        if [ -f "$build_log" ]; then
+            echo -e "\e[93mRemoving: $build_log\e[0m"
+            $SUDO rm "$build_log"
+        fi
+    done
+    if [ -d "build-installer/logs" ] && [ -z "$(ls -A build-installer/logs 2>/dev/null)" ]; then
+        echo -e "\e[93mRemoving empty: build-installer/logs\e[0m"
+        $SUDO rmdir build-installer/logs
+    fi
+
     if [ -f "rocm-installer/epel-release-latest-8.noarch.rpm" ]; then
         echo -e "\e[93mRemoving: rocm-installer/epel-release-latest-8.noarch.rpm\e[0m"
         $SUDO rm rocm-installer/epel-release-latest-8.noarch.rpm*
@@ -232,6 +267,11 @@ if [ $CLEAN_BUILD -eq 1 ]; then
     if [ -d "rocm-installer/component-rocm-deb" ]; then
         echo -e "\e[93mRemoving: rocm-installer/component-rocm-deb\e[0m"
         $SUDO rm -r rocm-installer/component-rocm-deb
+    fi
+
+    if [ -d "rocm-installer/component-graphics" ]; then
+        echo -e "\e[93mRemoving: rocm-installer/component-graphics\e[0m"
+        $SUDO rm -r rocm-installer/component-graphics
     fi
 
     if [ -d "rocm-installer/component-amdgpu" ]; then
@@ -312,6 +352,11 @@ if [ $CLEAN_BUILD -eq 1 ]; then
         $SUDO rmdir rocm-installer/bin
     fi
 
+    if [ -d "rocm-installer/tmp" ]; then
+        echo -e "\e[93mRemoving: rocm-installer/tmp\e[0m"
+        $SUDO rm -r rocm-installer/tmp
+    fi
+
     if [ -d "rocm-installer/logs" ]; then
         echo -e "\e[93mRemoving: rocm-installer/logs\e[0m"
         $SUDO rm -r rocm-installer/logs
@@ -332,6 +377,12 @@ if [ $CLEAN_BUILD -eq 1 ]; then
     if [ -f "rocm-installer/BUILDINFO" ]; then
         echo -e "\e[93mRemoving: rocm-installer/BUILDINFO\e[0m"
         $SUDO rm rocm-installer/BUILDINFO
+    fi
+
+    # Note: SIZEINFO (uncompressed content size for the noexec disk space check) is written during compression
+    if [ -f "rocm-installer/SIZEINFO" ]; then
+        echo -e "\e[93mRemoving: rocm-installer/SIZEINFO\e[0m"
+        $SUDO rm rocm-installer/SIZEINFO
     fi
 
     if [ -f "rocm-installer/rocm_ui" ]; then

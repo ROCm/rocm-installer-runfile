@@ -9,18 +9,25 @@
 
 [H2]Graphics
   Enable/Disable graphics libraries (Mesa/amdgpu-lib) required dependencies
-  for display/validate/install. Intended for desktop GPUs (non-Instinct) with
+  for display/validate/install. Intended for Radeon/Ryzen GPUs with
   graphical environments. Not needed for headless compute workloads.
+
+  Graphics is optional and for Radeon/Ryzen GPUs only. It is greyed out on
+  other GPUs (detected, or selected in the ROCm Options menu) and on
+  unsupported operating systems (Ubuntu 24.04/26.04 and RHEL 9/10 are
+  supported). The same restrictions apply to Install Graphics in Extras
+  Options.
 
 [H1]Dependency Management:
 
 [H2]Display Dependencies
-  Display a list of all 1st-level dependencies required for ROCm/amdgpu
-  functionality.
+  Display a list of all 1st-level dependencies required by the selected
+  components (ROCm, Driver and/or Graphics).
 
 [H2]Validate Dependencies
-  Validate the currently installed 1st-level dependencies for ROCm/amdgpu
-  on the system.
+  Validate the currently installed 1st-level dependencies of the selected
+  components (ROCm, Driver and/or Graphics) on the system.
 
 [H2]Install Dependencies
-  Install 1st-level dependencies required for ROCm/amdgpu on the system.
+  Install the 1st-level dependencies required by the selected components
+  (ROCm, Driver and/or Graphics) on the system.

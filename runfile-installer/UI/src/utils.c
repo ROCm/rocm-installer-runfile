@@ -714,3 +714,165 @@ int execute_cmd(const char *script, const char *args, WINDOW *pWin)
 
     return ret;
 }
+
+
+/**************** Graphics (amdgpu-lib) install availability *********************************************************/
+
+// Instinct GPUs (fine-grained gfx names): graphics is not offered for these
+static const char *instinctGfxList[] = {
+    "gfx900", "gfx906", "gfx908", "gfx90a", "gfx90c", "gfx942", "gfx950", "gfx1250",
+};
+
+bool is_instinct_gfx(const char *gfx)
+{
+    if (gfx == NULL)
+    {
+        return false;
+    }
+
+    for (size_t i = 0; i < sizeof(instinctGfxList) / sizeof(instinctGfxList[0]); i++)
+    {
+        if (strcmp(gfx, instinctGfxList[i]) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// True if any gfx name in a comma-separated list (e.g. "gfx1100,gfx942") is an Instinct GPU.
+// "all" (all available architectures) is not an Instinct selection.
+bool gfx_list_has_instinct(const char *gfxList)
+{
+    char item[SMALL_CHAR_SIZE];
+
+    if (gfxList == NULL)
+    {
+        return false;
+    }
+
+    const char *p = gfxList;
+    while (*p != '\0')
+    {
+        // skip separators/spaces
+        while (*p == ',' || *p == ' ')
+        {
+            p++;
+        }
+
+        size_t len = 0;
+        while (p[len] != '\0' && p[len] != ',' && p[len] != ' ')
+        {
+            len++;
+        }
+
+        if (len > 0 && len < sizeof(item))
+        {
+            memcpy(item, p, len);
+            item[len] = '\0';
+
+            if (is_instinct_gfx(item))
+            {
+                return true;
+            }
+        }
+
+        p += len;
+    }
+
+    return false;
+}
+
+// Map the distro to the graphics bundle directory tag (component-graphics/<tag>).
+// Supported: Ubuntu 24.04/26.04, RHEL 9/10. Returns false for anything else.
+bool get_graphics_bundle_tag(const char *distroID, const char *distroVersion, char *tag, size_t tagSize)
+{
+    if (distroID == NULL || distroVersion == NULL || tag == NULL || tagSize == 0)
+    {
+        return false;
+    }
+
+    tag[0] = '\0';
+
+    if (strcmp(distroID, "ubuntu") == 0)
+    {
+        if (strcmp(distroVersion, "24.04") == 0)
+        {
+            snprintf(tag, tagSize, "ub24");
+        }
+        else if (strcmp(distroVersion, "26.04") == 0)
+        {
+            snprintf(tag, tagSize, "ub26");
+        }
+    }
+    else if (strcmp(distroID, "rhel") == 0)
+    {
+        // RHEL version is "major.minor": only the major version selects the bundle
+        if (strncmp(distroVersion, "9", 1) == 0 && (distroVersion[1] == '\0' || distroVersion[1] == '.'))
+        {
+            snprintf(tag, tagSize, "el9");
+        }
+        else if (strncmp(distroVersion, "10", 2) == 0 && (distroVersion[2] == '\0' || distroVersion[2] == '.'))
+        {
+            snprintf(tag, tagSize, "el10");
+        }
+    }
+
+    return tag[0] != '\0';
+}
+
+// Decide if the graphics install is available.
+//   multiArchBuild : the installer is a multi-arch build (single-arch builds do not offer graphics)
+//   distroID/Ver   : from /etc/os-release (e.g. "ubuntu"/"24.04", "rhel"/"9.9")
+//   gfxList        : comma-separated fine-grained gfx names of the selected (ROCm install) or detected
+//                    GPUs; NULL or empty when none
+//   bundleExists   : the graphics bundle for this distro is in the installer
+// Returns GRAPHICS_OK or the first restriction that applies.
+GRAPHICS_BLOCK check_graphics_available(bool multiArchBuild, const char *distroID, const char *distroVersion,
+                                        const char *gfxList, bool bundleExists)
+{
+    char tag[SMALL_CHAR_SIZE];
+
+    if (!multiArchBuild)
+    {
+        return GRAPHICS_BLOCK_NOT_MULTIARCH;
+    }
+
+    if (!get_graphics_bundle_tag(distroID, distroVersion, tag, sizeof(tag)))
+    {
+        return GRAPHICS_BLOCK_DISTRO;
+    }
+
+    if (!bundleExists)
+    {
+        return GRAPHICS_BLOCK_NO_BUNDLE;
+    }
+
+    if (gfx_list_has_instinct(gfxList))
+    {
+        return GRAPHICS_BLOCK_INSTINCT_GPU;
+    }
+
+    return GRAPHICS_OK;
+}
+
+// Short explanation shown in the menus when graphics is not available
+const char *graphics_block_msg(GRAPHICS_BLOCK block)
+{
+    switch (block)
+    {
+    case GRAPHICS_OK:
+        return "";
+    case GRAPHICS_BLOCK_NOT_MULTIARCH:
+        return "Graphics is not available in this installer.";
+    case GRAPHICS_BLOCK_DISTRO:
+        return "Graphics is supported on Ubuntu 24.04/26.04 and RHEL 9/10 only.";
+    case GRAPHICS_BLOCK_NO_BUNDLE:
+        return "Graphics is not available in this installer.";
+    case GRAPHICS_BLOCK_INSTINCT_GPU:
+        return "Graphics is available for Radeon/Ryzen GPUs only.";
+    }
+
+    return "";
+}

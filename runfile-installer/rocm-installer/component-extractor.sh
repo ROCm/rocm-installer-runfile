@@ -50,6 +50,11 @@ Modes:
   extract-all   - Extract all component-rocm/content-*.tar.*,
                   component-amdgpu/content-*.tar.*, and tests.tar.* archives
                   Used for noexec mode to extract all on-demand content
+  size          - Print the extracted size (KB) of the given archives (from SIZEINFO)
+                  Usage: $0 size <archive> [<archive> ...]
+  check-space   - Exit with status 2 if the directory the installer was extracted to
+                  cannot hold the given archives (ROCM_NODISKCHECK=1 skips the check)
+                  Usage: $0 check-space <archive> [<archive> ...]
 
 Examples:
   $0 content-base.tar.xz
@@ -60,6 +65,7 @@ Examples:
 EXIT STATUS:
   0   - Extraction successful
   1   - Error (missing file, unsupported type, or extraction failure)
+  2   - check-space: not enough disk space
 
 END_USAGE
 }
@@ -105,6 +111,85 @@ fi
 
 # Set INSTALLER_DIR to script's directory by default
 INSTALLER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Disk space helpers (size / check-space): the extracted size of a content archive is recorded at
+# build time in SIZEINFO (ARCHIVE_KB.<archive name without .tar.xz/.tar.gz>). Nothing here guesses:
+# when a size is not known the check is skipped.
+
+format_kb() {
+    local kb=$1
+    if [[ $kb -ge 1048576 ]]; then
+        echo "$((kb / 1048576)).$(((kb % 1048576) * 10 / 1048576)) GB"
+    else
+        echo "$((kb / 1024)) MB"
+    fi
+}
+
+# Print the total extracted size (KB) of the given archives; prints nothing if any size is unknown
+archives_size_kb() {
+    local sizeinfo="$INSTALLER_DIR/SIZEINFO" total_kb=0 archive name kb
+
+    [[ -f "$sizeinfo" ]] || return 0
+
+    for archive in "$@"; do
+        name=$(basename "$archive")
+        name=${name%.tar.*}
+        kb=$(awk -F= -v key="ARCHIVE_KB.$name" '$1 == key { value = $2 } END { print value }' "$sizeinfo")
+        [[ "$kb" =~ ^[0-9]+$ ]] || return 0
+        total_kb=$((total_kb + kb))
+    done
+
+    echo "$total_kb"
+}
+
+# Refuse (exit status 2) if the directory the .run was extracted to cannot hold the archives.
+# Always reports the result: pass (green), fail (red) or skipped (yellow).
+check_extract_space() {
+    local need_kb free_kb archive names=""
+    local label="Verifying extraction space:"
+
+    if [[ "${ROCM_NODISKCHECK:-0}" == "1" ]]; then
+        echo -e "$label \e[93mskipped\e[0m (nodiskcheck)"
+        return 0
+    fi
+
+    need_kb=$(archives_size_kb "$@")
+    free_kb=$(df -kP "$INSTALLER_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')
+    if [[ ! "$need_kb" =~ ^[0-9]+$ || $need_kb -le 0 || ! "$free_kb" =~ ^[0-9]+$ ]]; then
+        echo -e "$label \e[93mskipped\e[0m (size not known)"
+        return 0
+    fi
+
+    if [[ $free_kb -ge $need_kb ]]; then
+        echo -e "$label \e[32mpass\e[0m"
+    else
+        echo -e "$label \e[31mfail\e[0m"
+        for archive in "$@"; do
+            archive=$(basename "$archive")
+            names+=" ${archive%.tar.*}"
+        done
+        echo -e "\e[31mERROR: Not enough space to extract the install content in $INSTALLER_DIR\e[0m"
+        echo "  Needed: $(format_kb "$need_kb")  Free: $(format_kb "$free_kb")  (extracting:$names)"
+        echo "  Free up space, run the installer from a directory on a larger filesystem (--target dir),"
+        echo "  or use nodiskcheck to skip this check."
+        return 2
+    fi
+
+    return 0
+}
+
+case "$1" in
+    size)
+        shift
+        archives_size_kb "$@"
+        exit 0
+        ;;
+    check-space)
+        shift
+        check_extract_space "$@"
+        exit $?
+        ;;
+esac
 
 archive_file="$1"
 output_dir="${2:-.}"

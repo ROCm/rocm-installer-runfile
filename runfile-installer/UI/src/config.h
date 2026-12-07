@@ -105,6 +105,16 @@ typedef struct _POST_MENU_CONFIG
     bool rocm_post;
 }POST_MENU_CONFIG;
 
+/* Extras Menu Configuration ********************************************************************/
+
+// Structure for all extras menu configuration settings
+typedef struct _EXTRAS_MENU_CONFIG
+{
+    bool            install_graphics;       // user selected the graphics (amdgpu-lib) install
+    bool            graphics_available;     // graphics install is allowed (no restriction applies)
+    GRAPHICS_BLOCK  graphics_block;         // reason graphics is not available (GRAPHICS_OK if available)
+}EXTRAS_MENU_CONFIG;
+
 /* GPU Detection Configuration ******************************************************************/
 
 #define MAX_GPUS 4
@@ -125,7 +135,7 @@ typedef struct _GPU_DETECTION
     GPU_INFO gpus[MAX_GPUS]; // Array of detected GPUs
     int status;              // 0=success, 1=no GPU, 2=unknown, 3=mixed archs
     bool detected;           // true if detection was attempted
-    bool is_oem_kernel_arch; // true if GPU requires OEM kernel (APU archs)
+    bool is_ryzen_apu;       // true if ANY detected GPU is a Ryzen APU (component-rocm/deps/ryzen-apu-archs.txt)
 } GPU_DETECTION;
 
 /* Global Configuration ************************************************************************/
@@ -153,6 +163,7 @@ typedef struct _OFFLINE_INSTALL_CONFIG
     ROCM_MENU_CONFIG    rocm_config;
     DRIVER_MENU_CONFIG  driver_config;
     POST_MENU_CONFIG    post_config;
+    EXTRAS_MENU_CONFIG  extras_config;
 
     // GPU detection results
     GPU_DETECTION       gpu_detection;

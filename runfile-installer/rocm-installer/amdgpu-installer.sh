@@ -467,6 +467,8 @@ extract_amdgpu_if_needed() {
         exit 1
     fi
 
+    "$INSTALLER_DIR/component-extractor.sh" check-space "$archive" || exit 1
+
     echo "Extracting AMDGPU content..."
 
     if ! "$INSTALLER_DIR/component-extractor.sh" "$archive" "$extract_dir" "$INSTALLER_DIR"; then

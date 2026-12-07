@@ -35,6 +35,22 @@ UBUNTU_MIRROR="http://archive.ubuntu.com/ubuntu"
 ROCM_REPO=
 AMDGPU_REPO=
 GRAPHICS_REPO=
+GRAPHICS_GPG_KEY_URL=    # Graphics repo GPG key URL (set by the graphics pull config)
+GRAPHICS_GPG_KEYRING=    # Keyring file in the chroot referenced by signed-by in GRAPHICS_REPO
+
+# Use the debootstrap ar extractor (needs ar + zstd) for zstd compressed packages (non-focal suites).
+# Default (unset): enabled only for graphics pulls (GRAPHICS_REPO set); other pulls keep the dpkg-deb flow.
+# Override from the environment: DEBOOTSTRAP_AR_EXTRACTOR=1 (force on) or =0 (force off).
+DEBOOTSTRAP_AR_EXTRACTOR="${DEBOOTSTRAP_AR_EXTRACTOR:-}"
+
+use_ar_extractor() {
+    [[ "$UBUNTU_VERSION" == "focal" ]] && return 1
+    case "$DEBOOTSTRAP_AR_EXTRACTOR" in
+        1) return 0 ;;
+        0) return 1 ;;
+        *) [[ -n "$GRAPHICS_REPO" ]] ;;
+    esac
+}
 
 # Packaging repos
 PACKAGE_REPO=$PWD/packages
@@ -127,6 +143,20 @@ install_chroot_tools() {
         echo "dpkg is already installed."
     fi
 
+    # Ubuntu 22.04 and later use zstd compressed packages, which the dpkg on EL cannot read:
+    # debootstrap uses its ar extractor for them (needs ar and zstd)
+    if use_ar_extractor; then
+        if ! command -v ar &> /dev/null; then
+            echo "ar not found. Will install."
+            tools_to_install="$tools_to_install binutils"
+        fi
+
+        if ! command -v zstd &> /dev/null; then
+            echo "zstd not found. Will install."
+            tools_to_install="$tools_to_install zstd"
+        fi
+    fi
+
     # Install missing tools
     if [[ -n "$tools_to_install" ]]; then
         echo "Installing:$tools_to_install"
@@ -161,11 +191,26 @@ create_ubuntu_chroot() {
 
     echo "Creating Ubuntu $UBUNTU_VERSION chroot at: $CHROOT_DIR"
     echo "This may take several minutes (downloading minimal base system)..."
-    echo "Running: debootstrap --variant=minbase --arch=amd64 $UBUNTU_VERSION $CHROOT_DIR $UBUNTU_MIRROR"
+    # Newer Ubuntu suites may not have a debootstrap script yet: use the generic Ubuntu (gutsy) script
+    local debootstrap_script=""
+    if [[ ! -e "/usr/share/debootstrap/scripts/$UBUNTU_VERSION" && -e /usr/share/debootstrap/scripts/gutsy ]]; then
+        debootstrap_script="/usr/share/debootstrap/scripts/gutsy"
+        echo "No debootstrap script for $UBUNTU_VERSION: using $debootstrap_script"
+    fi
+
+    # Ubuntu 22.04 and later use zstd compressed packages, which the dpkg on EL cannot read:
+    # use the debootstrap ar extractor (ar + zstd) instead of dpkg-deb
+    local debootstrap_extractor=""
+    if use_ar_extractor; then
+        debootstrap_extractor="--extractor=ar"
+        echo "Using the debootstrap ar extractor for $UBUNTU_VERSION (zstd compressed packages)"
+    fi
+
+    echo "Running: debootstrap --variant=minbase --arch=amd64 $debootstrap_extractor $UBUNTU_VERSION $CHROOT_DIR $UBUNTU_MIRROR $debootstrap_script"
 
     # Use --variant=minbase for a smaller, more reliable base system
     # This is especially important when running in containers
-    if ! $SUDO debootstrap --variant=minbase --arch=amd64 "$UBUNTU_VERSION" "$CHROOT_DIR" "$UBUNTU_MIRROR"; then
+    if ! $SUDO debootstrap --variant=minbase --arch=amd64 ${debootstrap_extractor:+"$debootstrap_extractor"} "$UBUNTU_VERSION" "$CHROOT_DIR" "$UBUNTU_MIRROR" ${debootstrap_script:+"$debootstrap_script"}; then
         echo -e "\e[31mERROR: Failed to create Ubuntu chroot\e[0m"
         echo "Check log for details: $PULL_CURRENT_LOG"
         echo ""
@@ -259,6 +304,18 @@ setup_gpg_in_chroot() {
         echo "GPG key downloaded successfully to /etc/apt/keyrings/amdrocm.gpg"
     else
         echo "Skipping GPG setup (no GPG key reference found in ROCM_REPO)"
+    fi
+
+    # Graphics repo key (only when the pull config defines the key URL and keyring)
+    if [[ -n "$GRAPHICS_REPO" && -n "$GRAPHICS_GPG_KEY_URL" && -n "$GRAPHICS_GPG_KEYRING" ]]; then
+        echo "Downloading graphics GPG key inside chroot to $GRAPHICS_GPG_KEYRING..."
+        if ! $SUDO chroot "$CHROOT_DIR" /bin/bash -c "set -e && set -o pipefail && mkdir --parents --mode=0755 /etc/apt/keyrings && wget $GRAPHICS_GPG_KEY_URL -O - | gpg --dearmor | tee $GRAPHICS_GPG_KEYRING > /dev/null"; then
+            echo -e "\e[31mERROR: Failed to download graphics GPG key\e[0m"
+            cleanup_chroot
+            exit 1
+        fi
+
+        echo "Graphics GPG key downloaded successfully to $GRAPHICS_GPG_KEYRING"
     fi
 
     echo "GPG setup complete."

@@ -188,6 +188,8 @@ OPTIONS:
                                   mixed        - Unknown GPU + MI300X (tests unknown filtering)
                                   all-unknown  - 2 unknown GPUs (tests exit code 2)
                                   single       - Single MI300X GPU (tests exit code 0)
+                                  ryzen        - Single Ryzen APU, gfx1151 (OEM kernel / in-box driver tests)
+                                  ryzen-radeon - Ryzen APU + Radeon RX 9070 XT (exit code 3)
 
 EXIT CODES:
     0 - Successfully detected GFX architecture
@@ -1230,9 +1232,20 @@ simulate_gpu_data() {
             add_gpu "AMD Instinct MI300X" "74a0" "00" "gfx942"
             ;;
 
+        ryzen)
+            # Single Ryzen APU (tests the OEM kernel / in-box driver handling)
+            add_gpu "AMD Ryzen AI Max+ 395 (Radeon 8060S)" "1586" "c1" "gfx1151"
+            ;;
+
+        ryzen-radeon)
+            # Ryzen APU + discrete Radeon (a Ryzen APU anywhere in the system counts)
+            add_gpu "AMD Ryzen AI Max+ 395 (Radeon 8060S)" "1586" "c1" "gfx1151"
+            add_gpu "AMD Radeon RX 9070 XT" "7550" "01" "gfx1201"
+            ;;
+
         *)
             print_error "Unknown simulation scenario: $scenario"
-            print_error "Valid scenarios: default, multi-same, multi-diff, mixed, all-unknown, single"
+            print_error "Valid scenarios: default, multi-same, multi-diff, mixed, all-unknown, single, ryzen, ryzen-radeon"
             return 1
             ;;
     esac

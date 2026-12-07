@@ -21,6 +21,7 @@
  * ************************************************************************ */
 #include "pre_menu.h"
 #include "help_menu.h"
+#include "extras_menu.h"
 #include "utils.h"
 
 
@@ -42,7 +43,7 @@ char *preMenuOps[] = {
 char *preMenuDesc[] = {
     "Select for ROCm dependencies.",
     "Select for amdgpu dependencies.",
-    "Select for graphics libs (Mesa) dependencies.",
+    "Select graphics deps. Radeon/Ryzen only; Ubuntu 24.04/26.04, RHEL 9/10.",
     " ",
     "Display a list of all required dependencies.",
     "Validate required dependencies.",
@@ -84,6 +85,7 @@ MENU_DATA menuPre = {0};
 // Global config pointers (defined in rocm_ui.c)
 extern OFFLINE_INSTALL_CONFIG *g_pConfig;
 extern PRE_MENU_CONFIG *g_pPreConfig;
+extern EXTRAS_MENU_CONFIG *g_pExtrasConfig;
 
 
 /**************** Pre-install MENU **********************************************************************************/
@@ -177,42 +179,34 @@ void draw_oem_kernel_info()
 {
     WINDOW *pWin = menuPre.pMenuWindow;
 
-    // Only show OEM kernel info for GPUs with OEM kernel dependencies
-    if (!g_pConfig->gpu_detection.is_oem_kernel_arch)
+    // Only for machines with a Ryzen APU (any detected GPU in the Ryzen APU list)
+    if (!g_pConfig->gpu_detection.is_ryzen_apu)
     {
-        return;  // Not an OEM kernel arch, nothing to display
+        return;
     }
 
-    const char *gfx_arch = g_pConfig->gpu_detection.gpus[0].gfx_arch;
     bool is_ubuntu_2404 = (strcmp(g_pConfig->distroID, "ubuntu") == 0 &&
                            strcmp(g_pConfig->distroVersion, "24.04") == 0);
 
     int info_y = WIN_NUM_LINES - 7;  // Position above bottom of window
 
-    // Clear the OEM kernel message area first (use spaces to avoid clearing box border)
+    // Clear the message area first (use spaces to avoid clearing box border)
     mvwprintw(pWin, info_y, 3, "%*s", WIN_WIDTH_COLS - 5, "");
     mvwprintw(pWin, info_y+1, 3, "%*s", WIN_WIDTH_COLS - 5, "");
 
-    // Show green message when ROCm is selected on Ubuntu 24.04
+    // The OEM kernel is only added on Ubuntu 24.04 (nothing is said on other systems)
     if (is_ubuntu_2404 && g_pPreConfig->rocm_deps)
     {
         wattron(pWin, GREEN);
-        mvwprintw(pWin, info_y, 3, "OEM kernel 6.14.0-1018-oem for %s included in ROCm dependencies.", gfx_arch);
+        mvwprintw(pWin, info_y, 3, "Ryzen APU: OEM kernel linux-oem-24.04d added to ROCm dependencies.");
         wattroff(pWin, GREEN);
     }
-    // Show warning when ROCm is selected on non-Ubuntu 24.04
-    else if (!is_ubuntu_2404 && g_pPreConfig->rocm_deps)
-    {
-        wattron(pWin, YELLOW);
-        mvwprintw(pWin, info_y, 3, "WARNING: %s requires Ubuntu 24.04. OEM kernel will not be installed.", gfx_arch);
-        wattroff(pWin, YELLOW);
-    }
 
-    // Show warning when Driver is selected (OEM kernel archs don't support AMDGPU install)
+    // Ryzen APUs use the in-box driver: the installer asks before installing amdgpu
     if (g_pPreConfig->driver_deps)
     {
         wattron(pWin, YELLOW);
-        mvwprintw(pWin, info_y+1, 3, "WARNING: Driver installation not supported for %s architecture.", gfx_arch);
+        mvwprintw(pWin, info_y+1, 3, "WARNING: Ryzen APU uses the in-box driver (amdgpu not recommended).");
         wattroff(pWin, YELLOW);
     }
 }
@@ -244,6 +238,9 @@ void pre_menu_draw()
 
     wattroff(pWin, A_BOLD);
 
+    // grey out the graphics dependencies item if graphics is not available (blue = unselectable)
+    menu_set_item_select(&menuPre, PRE_MENU_ITEM_DEPS_GRAPHICS_INDEX, g_pExtrasConfig->graphics_available);
+
     menu_draw(&menuPre);
 
     draw_deps_selections();
@@ -255,11 +252,19 @@ void do_pre_menu()
 {
     MENU *pMenu = menuPre.pMenu;
 
+    // the GPU selection (ROCm menu) may have changed since the last visit
+    bool graphicsSwitchedOff = graphics_update_availability();
+
     // clear the content of the window
     wclear(menuPre.pMenuWindow);
 
     // draw the pre install menu contents
     pre_menu_draw();
+
+    if (graphicsSwitchedOff)
+    {
+        print_menu_warning_msg(&menuPre, "Graphics dependencies turned off: %s", graphics_off_reason());
+    }
 
     // pre install menu loop
     menu_loop(&menuPre);

@@ -76,6 +76,10 @@ This script performs a complete ROCm runfile installer build:
     rocm                  = Setup only ROCm packages (skip AMDGPU).
     amdgpu                = Setup only AMDGPU packages (skip ROCm).
 
+    graphics              = Include the graphics (amdgpu-lib) bundle. Default for full builds;
+                            skipped for rocm-only or amdgpu-only builds unless specified.
+    nographics            = Do not include the graphics (amdgpu-lib) bundle.
+
     amdgpu-mode=all       = Setup AMDGPU packages for all supported distributions (default).
     amdgpu-mode=single    = Setup AMDGPU packages for current distro only.
 
@@ -95,7 +99,11 @@ This script performs a complete ROCm runfile installer build:
     pullrunid=<runid>     = Set ROCm component build run ID (required for all builds).
                             Examples: pullrunid=21274498502 (nightly/dev), pullrunid=21843385957 (prerelease), pullrunid=10.0.0 (stable), pullrunid=1 (release)
     pullrocmver=<version> = Set ROCm version for package names (e.g., 7.12, 7.11).
-    pullgraphicsver=<version> = Set graphics version for Mesa/amdgpu-lib packages (default: 26.12).
+    pullgraphics=<format> = Set graphics (Mesa/amdgpu-lib) config and version.
+                            Required to include graphics: if not set here or in the config, graphics is not included.
+                            Formats:
+                            - release,<version>              : pullgraphics=release,26.17
+                            - config,<path>,<buildnum>       : pullgraphics=config,/path/to/templates,2428522
     pullamdgpu=<format>   = Set AMDGPU config and version (required when pulling AMDGPU).
                             Formats:
                             - release,<version>              : pullamdgpu=release,31.10
@@ -160,7 +168,7 @@ Examples:
     # Pull from specific builds (with actual values from preset configs)
     $0 pull=nightly pulltag=20260602 pullrunid=26796219223 pullrocmver=7.14.0        # Nightly singlearch (coarse GPUs)
     $0 pull=nightly-multiarch pulltag=20260731 pullrunid=30593152899 pullrocmver=10.1.0  # Nightly multiarch (fine-grained GPUs)
-    $0 pull=nightly pulltag=20260602 pullrunid=26796219223 pullrocmver=7.14.0 pullgraphicsver=26.20  # With custom graphics version
+    $0 pull=nightly pulltag=20260602 pullrunid=26796219223 pullrocmver=7.14.0 pullgraphics=release,26.20  # With custom graphics version
     $0 pull=nightly-singlearch pulltag=20260304 pullrunid=22655273671 pullrocmver=7.12.0  # Nightly singlearch (explicit)
     $0 pull=dev pulltag=20260219 pullrunid=22188089855 pullrocmver=7.12.0            # Dev
     $0 pull=prerelease pulltag=rc2 pullrunid=21843385957 pullrocmver=7.11.0          # Prerelease RC2
@@ -196,6 +204,21 @@ END_USAGE
 
 # Record start time
 SCRIPT_START_TIME=$(date +%s)
+
+# Logging: capture all console output to a log file (not for help)
+case " $* " in
+    *" help "*|*" -h "*|*" --help "*) ;;
+    *)
+        BUILD_RUNFILE_LOGS_DIR="$SCRIPT_DIR/logs"
+        mkdir -p "${BUILD_RUNFILE_LOGS_DIR}"
+        BUILD_RUNFILE_CURRENT_LOG="${BUILD_RUNFILE_LOGS_DIR}/build-runfile_$(date +%Y%m%d-%H%M%S).log"
+        exec > >(tee -a "${BUILD_RUNFILE_CURRENT_LOG}") 2>&1
+        echo "Started: $(date)  Host: $(hostname)  User: $(id -un)"
+        echo "Command: $0 $*"
+        echo "Full build log: ${BUILD_RUNFILE_CURRENT_LOG}"
+        trap 'echo "Full build log stored in: ${BUILD_RUNFILE_CURRENT_LOG}"' EXIT
+        ;;
+esac
 
 echo ==============================
 echo ROCM RUNFILE INSTALLER BUILDER
@@ -326,8 +349,13 @@ while (($#)); do
         shift
         ;;
     # Setup-specific arguments
-    rocm|amdgpu)
+    rocm|amdgpu|graphics)
         SETUP_ARGS+=("$1")
+        shift
+        ;;
+    nographics)
+        SETUP_ARGS+=("$1")
+        BUILD_ARGS+=("$1")
         shift
         ;;
     pulltag=*)
@@ -355,7 +383,7 @@ while (($#)); do
         BUILD_ARGS+=("$1")
         shift
         ;;
-    amdgpu-mode=*|rocm-mode=*|rocm-archs=*|pull=*|pullrocmver=*|pullgraphicsver=*|pullpkg=*|pullpkgextra=*|pullpkgforce=*|pullrocmpkgver=*|pullamdgpu=*)
+    amdgpu-mode=*|rocm-mode=*|rocm-archs=*|pull=*|pullrocmver=*|pullgraphics=*|pullpkg=*|pullpkgextra=*|pullpkgforce=*|pullrocmpkgver=*|pullamdgpu=*)
         SETUP_ARGS+=("$1")
         shift
         ;;
@@ -398,6 +426,16 @@ if [[ " ${SETUP_ARGS[*]} " =~ " amdgpu " ]] && [[ ! " ${SETUP_ARGS[*]} " =~ " ro
     fi
 fi
 
+# Single-component builds (rocm-only or amdgpu-only) skip graphics unless 'graphics' was given
+HAS_ROCM_ARG=0; HAS_AMDGPU_ARG=0
+[[ " ${SETUP_ARGS[*]} " =~ " rocm " ]] && HAS_ROCM_ARG=1
+[[ " ${SETUP_ARGS[*]} " =~ " amdgpu " ]] && HAS_AMDGPU_ARG=1
+if [[ $HAS_ROCM_ARG -ne $HAS_AMDGPU_ARG ]] && [[ ! " ${SETUP_ARGS[*]} " =~ " graphics " ]]; then
+    if [[ ! " ${BUILD_ARGS[*]} " =~ " nographics " ]]; then
+        BUILD_ARGS+=("nographics")
+        echo "Auto-added 'nographics' to build args (single-component build)"
+    fi
+fi
 # Verify at least one phase is enabled
 if [ $SKIP_SETUP -eq 1 ] && [ $SKIP_BUILD -eq 1 ]; then
     echo -e "\e[31mERROR: Cannot skip both setup and build phases!\e[0m"

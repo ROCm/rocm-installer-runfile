@@ -29,7 +29,9 @@ PULL_CONFIG_RELEASE_TYPE=""            # dev / nightly / nightly-singlearch / ni
 PULL_CONFIG_TAG=""                     # Build tag (e.g., rc0, 20260211)
 PULL_CONFIG_RUNID=""                   # Run ID (21893116598 for nightly)
 PULL_CONFIG_ROCM_VER=""                # 7.11.0
-PULL_CONFIG_GRAPHICS_VER=""            # 26.12 (Mesa/amdgpu-lib version)
+PULL_CONFIG_GRAPHICS=""                # Graphics config type: release / config (config or pullgraphics=); empty = no graphics bundle
+PULL_CONFIG_GRAPHICS_BUILD_NUM=""      # Graphics version (release, e.g. 26.17) or build number (config, e.g. 2428522)
+PULL_CONFIG_GRAPHICS_CONFIG_DIR=""     # Graphics config type only: path to the template directory
 PULL_CONFIG_PKG="amdrocm-core-sdk"     # Base package name (e.g., amdrocm-core-sdk, amdrocm-dev-tools)
 PULL_CONFIG_PKG_TYPE="arch"            # Package type: "arch" (has -gfxXYZ suffix) or "base" (no suffix)
 PULL_CONFIG_PKG_EXTRA=()               # Additional packages (array, comma-separated via pullpkgextra=)
@@ -56,6 +58,7 @@ PULLER_CONFIG_DIR_AMDGPU="../build-config"
 PULLER_OUTPUT_DIR_DEB="../package-extractor/packages-rocm-deb"
 PULLER_OUTPUT_DIR_RPM="../package-extractor/packages-rocm-rpm"
 PULLER_OUTPUT_DIR_AMDGPU_BASE="../package-extractor/packages-amdgpu"
+PULLER_OUTPUT_DIR_GRAPHICS_BASE="../package-extractor/packages-graphics"
 
 # GPU architectures to include in package pulls
 # Modify this array to control which GPU architectures are downloaded
@@ -78,14 +81,12 @@ PULLER_PACKAGES_AMDGPU="amdgpu-dkms"
 # Setup control flags (default: both rocm/amdgpu enabled)
 SETUP_ROCM=0
 SETUP_AMDGPU=0
+SETUP_GRAPHICS=-1        # -1=auto: on for full builds, off for rocm-only/amdgpu-only; graphics/nographics override
 SETUP_AMDGPU_MODE="all"  # Default: all distros
 SETUP_ROCM_MODE="chroot" # Default: native (use current OS), Options: native, chroot
 
 # Configuration
 ROCM_RELEASE_TYPES=(dev nightly nightly-singlearch nightly-multiarch prerelease rc stable release release-singlearch)
-
-# Default values
-DEFAULT_GRAPHICS_VER="26.13"  # Default Mesa/amdgpu-lib version
 
 
 ###### Functions ###############################################################
@@ -112,6 +113,10 @@ Usage: $PROG [options]
     rocm                  = Setup only ROCm packages (skip AMDGPU).
     amdgpu                = Setup only AMDGPU packages (skip ROCm).
 
+    graphics              = Include the graphics (amdgpu-lib) bundle. Default for full builds;
+                            skipped for rocm-only or amdgpu-only builds unless specified.
+    nographics            = Do not pull the graphics (amdgpu-lib) bundle.
+
     amdgpu-mode=all       = Setup AMDGPU packages for all supported distributions (default).
     amdgpu-mode=single    = Setup AMDGPU packages for current distro only.
 
@@ -130,7 +135,11 @@ Usage: $PROG [options]
     pullrunid=<runid>     = Set ROCm run ID (required for all builds).
                             Examples: pullrunid=21274498502 (nightly/dev), pullrunid=21843385957 (prerelease), pullrunid=10.0.0 (stable), pullrunid=99999 (release)
     pullrocmver=<version>    = Set ROCm version for package names (e.g., 7.12.0, 7.11.0).
-    pullgraphicsver=<version> = Set graphics version for Mesa/amdgpu-lib packages (default: 26.12).
+    pullgraphics=<format>    = Set graphics (Mesa/amdgpu-lib) config and version.
+                               Required to include graphics: if not set here or in the config, graphics is not included.
+                               Formats:
+                               - release,<version>              : pullgraphics=release,26.17
+                               - config,<path>,<buildnum>       : pullgraphics=config,/path/to/templates,2428522
     pullpkg=<package>        = Set base package name with optional type prefix (default: amdrocm-core-sdk).
                                Syntax: pullpkg=[type:]<package>
                                - arch:<package> = Architecture-specific (has -gfxXYZ suffix, default)
@@ -171,7 +180,7 @@ Examples:
     # Pull from specific builds (with actual values from preset configs)
     ./setup-installer.sh pull=nightly pulltag=20260304 pullrunid=22655273671 pullrocmver=7.12.0  # Nightly singlearch build
     ./setup-installer.sh pull=nightly-multiarch pulltag=20260731 pullrunid=30593152899 pullrocmver=10.1.0  # Nightly multiarch build
-    ./setup-installer.sh pull=nightly pulltag=20260304 pullrunid=22655273671 pullrocmver=7.12.0 pullgraphicsver=26.12  # With custom graphics version
+    ./setup-installer.sh pull=nightly pulltag=20260304 pullrunid=22655273671 pullrocmver=7.12.0 pullgraphics=release,26.12  # With custom graphics version
     ./setup-installer.sh pull=dev pulltag=20260219 pullrunid=22188089855 pullrocmver=7.12.0      # Dev build
     ./setup-installer.sh pull=prerelease pulltag=rc2 pullrunid=21843385957 pullrocmver=7.11.0    # Prerelease RC2
     ./setup-installer.sh pull=stable pulltag=10.0.0 pullrunid=10.0.0 pullrocmver=10.0.0          # Stable build
@@ -284,6 +293,63 @@ parse_pullamdgpu_arg() {
     fi
 }
 
+parse_pullgraphics_arg() {
+    # Parse pullgraphics argument (same formats as pullamdgpu):
+    #   pullgraphics=release,<version>                   (e.g., release,26.17)
+    #   pullgraphics=config,<path>,<buildnum>            (e.g., config,/home/amd/graphics-internal-templates,2428522)
+    #
+    # Sets global variables:
+    #   PULL_CONFIG_GRAPHICS             - config type: "release" or "config"
+    #   PULL_CONFIG_GRAPHICS_BUILD_NUM   - version or build number
+    #   PULL_CONFIG_GRAPHICS_CONFIG_DIR  - (config type only) path to template directory
+
+    local graphics_arg="$1"
+    local -a graphics_parts
+
+    IFS=',' read -ra graphics_parts <<< "$graphics_arg"
+    PULL_CONFIG_GRAPHICS="${graphics_parts[0]}"
+
+    if [[ "${PULL_CONFIG_GRAPHICS}" == "config" ]]; then
+        if [[ ${#graphics_parts[@]} -ne 3 ]]; then
+            echo -e "\e[31mERROR: Invalid pullgraphics config format.\e[0m"
+            echo "Use: pullgraphics=config,/absolute/path/to/templates,<buildnum>"
+            echo "Example: pullgraphics=config,/home/amd/graphics-internal-templates,2428522"
+            exit 1
+        fi
+
+        PULL_CONFIG_GRAPHICS_CONFIG_DIR="${graphics_parts[1]}"
+        PULL_CONFIG_GRAPHICS_BUILD_NUM="${graphics_parts[2]}"
+
+        if [[ ! -d "$PULL_CONFIG_GRAPHICS_CONFIG_DIR" ]]; then
+            echo -e "\e[31mERROR: Graphics config directory not found: $PULL_CONFIG_GRAPHICS_CONFIG_DIR\e[0m"
+            exit 1
+        fi
+
+        echo "Graphics config type: config (custom path)"
+        echo "Graphics config directory: $PULL_CONFIG_GRAPHICS_CONFIG_DIR"
+        echo "Graphics build number: $PULL_CONFIG_GRAPHICS_BUILD_NUM"
+
+    elif [[ "${PULL_CONFIG_GRAPHICS}" == "release" ]]; then
+        if [[ ${#graphics_parts[@]} -ne 2 ]]; then
+            echo -e "\e[31mERROR: Invalid pullgraphics release format.\e[0m"
+            echo "Use: pullgraphics=release,<version>"
+            echo "Example: pullgraphics=release,26.17"
+            exit 1
+        fi
+
+        PULL_CONFIG_GRAPHICS_BUILD_NUM="${graphics_parts[1]}"
+        echo "Graphics config type: release"
+        echo "Graphics version: $PULL_CONFIG_GRAPHICS_BUILD_NUM"
+
+    else
+        echo -e "\e[31mERROR: Invalid pullgraphics type: ${PULL_CONFIG_GRAPHICS}\e[0m"
+        echo "Supported formats:"
+        echo "  pullgraphics=release,<version>                      (e.g., release,26.17)"
+        echo "  pullgraphics=config,<path>,<buildnum>               (e.g., config,/home/amd/graphics-internal-templates,2428522)"
+        exit 1
+    fi
+}
+
 read_config() {
     # Check for config= argument and source it BEFORE parsing other args
     # This allows command-line args to override config file values
@@ -385,12 +451,6 @@ validate_args() {
         echo -e "\e[31mERROR: PULL_CONFIG_ROCM_VER not set. Use pullrocmver= argument.\e[0m"
         echo "Example: pullrocmver=7.11.0"
         validation_failed=1
-    fi
-
-    # Set default graphics version if not specified
-    if [[ -z "$PULL_CONFIG_GRAPHICS_VER" ]]; then
-        PULL_CONFIG_GRAPHICS_VER="$DEFAULT_GRAPHICS_VER"
-        echo "Using default graphics version: $PULL_CONFIG_GRAPHICS_VER"
     fi
 
     if [ $validation_failed -eq 1 ]; then
@@ -1195,10 +1255,110 @@ setup_amdgpu_all() {
     popd || exit
 }
 
+setup_puller_config_graphics() {
+    echo -------------------------------------------------------------
+    echo "Setting up graphics package puller configuration files..."
+
+    BUILD_CONFIG_DIR="../build-config"
+    mkdir -p "$BUILD_CONFIG_DIR"
+
+    echo "Using graphics config type: ${PULL_CONFIG_GRAPHICS}"
+    echo "Using graphics build number: ${PULL_CONFIG_GRAPHICS_BUILD_NUM}"
+
+    local template_dir template output tag
+    if [[ "${PULL_CONFIG_GRAPHICS}" == "config" ]]; then
+        template_dir="${PULL_CONFIG_GRAPHICS_CONFIG_DIR}"
+        echo "Using custom graphics config directory: ${template_dir}"
+    else
+        template_dir="../package-puller/config/therock/graphics/${PULL_CONFIG_GRAPHICS}"
+    fi
+
+    # Graphics distro tags (the graphics bundle covers these distributions)
+    for tag in ub24 ub26 el9 el10; do
+        if [[ "${PULL_CONFIG_GRAPHICS}" == "config" ]]; then
+            template="${template_dir}/graphics-internal-${tag}.config"
+        else
+            template="${template_dir}/graphics-${PULL_CONFIG_GRAPHICS}-${tag}.config"
+        fi
+        output="${BUILD_CONFIG_DIR}/graphics-${PULL_CONFIG_GRAPHICS}-${PULL_CONFIG_GRAPHICS_BUILD_NUM}-${tag}.config"
+
+        if [ ! -f "$template" ]; then
+            if [[ "${PULL_CONFIG_GRAPHICS}" == "config" ]]; then
+                # not every distro needs a template in a custom directory
+                echo -e "\e[93mWarning: Template not found: $template (skipping ${tag})\e[0m"
+                continue
+            fi
+            echo -e "\e[31mERROR: Template file not found: $template\e[0m"
+            exit 1
+        fi
+
+        echo "Generating graphics config for ${tag}: $output"
+        sed -e "s/{{GRAPHICS_VERSION}}/${PULL_CONFIG_GRAPHICS_BUILD_NUM}/g" \
+            -e "s/{{PULL_CONFIG_GRAPHICS_BUILD_NUM}}/${PULL_CONFIG_GRAPHICS_BUILD_NUM}/g" \
+            "$template" > "$output"
+    done
+
+    # Version of this pull for build-installer.sh (graphics_version.txt in the runfile)
+    echo "${PULL_CONFIG_GRAPHICS_BUILD_NUM}" > "${BUILD_CONFIG_DIR}/graphics_version.txt"
+
+    echo -e "\e[32mGraphics package puller configuration files generated successfully.\e[0m"
+}
+
+setup_graphics_all() {
+    # Pull graphics (amdgpu-lib) packages for all supported distributions
+    pushd ../package-puller || exit
+        echo -------------------------------------------------------------
+        echo "Setting up for graphics components (all distributions)..."
+        echo "========================================="
+
+        # Clean previously staged graphics packages
+        if [ -d "packages/packages-graphics" ]; then
+            $SUDO rm -rf "packages/packages-graphics"
+        fi
+        if [ -d "$PULLER_OUTPUT_DIR_GRAPHICS_BASE" ]; then
+            echo -e "\e[93mCleaning up existing graphics packages directory: $PULLER_OUTPUT_DIR_GRAPHICS_BASE\e[0m"
+            $SUDO rm -rf "$PULLER_OUTPUT_DIR_GRAPHICS_BASE"
+        fi
+
+        GRAPHICS_CONFIG_TYPE="$PULL_CONFIG_GRAPHICS" GRAPHICS_CONFIG_VER="$PULL_CONFIG_GRAPHICS_BUILD_NUM" GRAPHICS_CONFIG_DIR="$PWD/../build-config" ./package-puller-graphics-all.sh
+        local pull_result=$?
+        if [[ $pull_result -ne 0 ]]; then
+            echo -e "\e[93mWARNING: Some graphics package pulls failed. Check the output above for details.\e[0m"
+            echo -e "\e[93mContinuing with available packages...\e[0m"
+        fi
+
+        # Move staged AMD packages to the extractor input directory
+        if [ -d "packages/packages-graphics" ]; then
+            mv packages/packages-graphics "$PULLER_OUTPUT_DIR_GRAPHICS_BASE"
+            echo -e "\e[32mGraphics packages pulled to: $PULLER_OUTPUT_DIR_GRAPHICS_BASE\e[0m"
+        else
+            echo -e "\e[93mWARNING: No graphics packages were staged.\e[0m"
+        fi
+
+        echo ""
+        echo "Setting up for graphics components (all distributions)...Complete."
+    popd || exit
+}
+
 ####### Main script ###############################################################
 
 # Record start time
 SETUP_START_TIME=$(date +%s)
+
+# Logging: capture all console output to a log file (not for help)
+case " $* " in
+    *" help "*|*" -h "*|*" --help "*) ;;
+    *)
+        SETUP_LOGS_DIR="$PWD/logs"
+        mkdir -p "${SETUP_LOGS_DIR}"
+        SETUP_CURRENT_LOG="${SETUP_LOGS_DIR}/setup_$(date +%Y%m%d-%H%M%S).log"
+        exec > >(tee -a "${SETUP_CURRENT_LOG}") 2>&1
+        echo "Started: $(date)  Host: $(hostname)  User: $(id -un)"
+        echo "Command: $0 $*"
+        echo "Setup log: ${SETUP_CURRENT_LOG}"
+        trap 'echo "Setup log stored in: ${SETUP_CURRENT_LOG}"' EXIT
+        ;;
+esac
 
 echo ============================
 echo SETUP INSTALLER
@@ -1266,6 +1426,15 @@ do
         SETUP_AMDGPU=1
         shift
         ;;
+    graphics)
+        SETUP_GRAPHICS=1
+        shift
+        ;;
+    nographics)
+        echo "Graphics (amdgpu-lib) bundle disabled."
+        SETUP_GRAPHICS=0
+        shift
+        ;;
     amdgpu-mode=*)
         SETUP_AMDGPU_MODE="${1#*=}"
         if [[ "$SETUP_AMDGPU_MODE" != "all" && "$SETUP_AMDGPU_MODE" != "single" ]]; then
@@ -1306,9 +1475,8 @@ do
         echo "ROCm version set to: $PULL_CONFIG_ROCM_VER"
         shift
         ;;
-    pullgraphicsver=*)
-        PULL_CONFIG_GRAPHICS_VER="${1#*=}"
-        echo "Graphics version set to: $PULL_CONFIG_GRAPHICS_VER"
+    pullgraphics=*)
+        parse_pullgraphics_arg "${1#*=}"
         shift
         ;;
     pullamdgpu=*)
@@ -1407,6 +1575,27 @@ if [[ $SETUP_ROCM == 0 && $SETUP_AMDGPU == 0 ]]; then
     SETUP_AMDGPU=1
 fi
 
+# Resolve graphics: needs a version (config or pullgraphics=); default on only for full builds
+if [[ $SETUP_GRAPHICS == 1 && ( -z "$PULL_CONFIG_GRAPHICS" || -z "$PULL_CONFIG_GRAPHICS_BUILD_NUM" ) ]]; then
+    echo -e "\e[31mERROR: 'graphics' requires the graphics config and version (PULL_CONFIG_GRAPHICS and PULL_CONFIG_GRAPHICS_BUILD_NUM in the config, or pullgraphics=).\e[0m"
+    echo "Set via config file or command-line: pullgraphics=release,<version> or pullgraphics=config,<path>,<buildnum>"
+    exit 1
+fi
+if [[ $SETUP_GRAPHICS == -1 ]]; then
+    if [[ -z "$PULL_CONFIG_GRAPHICS" || -z "$PULL_CONFIG_GRAPHICS_BUILD_NUM" ]]; then
+        SETUP_GRAPHICS=0
+        echo "Graphics bundle not included (no graphics version set in config or pullgraphics=)."
+    elif [[ $SETUP_ROCM == 1 && $SETUP_AMDGPU == 1 ]]; then
+        SETUP_GRAPHICS=1
+    else
+        SETUP_GRAPHICS=0
+        echo "Graphics bundle skipped (rocm-only or amdgpu-only build). Use 'graphics' to include it."
+    fi
+fi
+if [[ $SETUP_GRAPHICS == 1 ]]; then
+    echo "Graphics (amdgpu-lib) bundle included ($PULL_CONFIG_GRAPHICS $PULL_CONFIG_GRAPHICS_BUILD_NUM)."
+fi
+
 # Validate required arguments if ROCm setup is enabled
 if [[ $SETUP_ROCM == 1 ]]; then
     validate_args
@@ -1445,12 +1634,12 @@ if [[ $SETUP_AMDGPU == 1 ]]; then
     # Validate AMDGPU configuration is set
     if [[ -z "$PULL_CONFIG_AMDGPU" ]]; then
         echo -e "\e[31mERROR: PULL_CONFIG_AMDGPU must be set when setting up AMDGPU packages\e[0m"
-        echo "Set via config file or command-line: pullamdgpu=<release|config>"
+        echo "Set via config file or command-line: pullamdgpu=release,<version> or pullamdgpu=config,<path>,<buildnum>"
         exit 1
     fi
     if [[ -z "$PULL_CONFIG_AMDGPU_BUILDNUM" ]]; then
         echo -e "\e[31mERROR: PULL_CONFIG_AMDGPU_BUILDNUM must be set when setting up AMDGPU packages\e[0m"
-        echo "Set via config file or command-line: pullamdgpuver=<version|buildnum>"
+        echo "Set via config file or command-line: pullamdgpu=release,<version> or pullamdgpu=config,<path>,<buildnum>"
         exit 1
     fi
 
@@ -1464,6 +1653,11 @@ if [[ $SETUP_AMDGPU == 1 ]]; then
         echo "ERROR: Invalid SETUP_AMDGPU_MODE: $SETUP_AMDGPU_MODE"
         exit 1
     fi
+fi
+
+if [[ $SETUP_GRAPHICS == 1 ]]; then
+    setup_puller_config_graphics
+    setup_graphics_all
 fi
 
 # Write ROCM_VER to VERSION file if ROCm setup was performed
