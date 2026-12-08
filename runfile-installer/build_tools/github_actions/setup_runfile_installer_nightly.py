@@ -10,6 +10,7 @@ Command-line arguments:
     --rocm-version: ROCm version (optional, reads from index.html file from latest nightly build.)
     --gfx-archs: GFX architectures to build ("all" for auto-detect)
     --pull-amdgpu: Version of amdgpu to package (optional, auto-detects latest released amdgpu from instinct docs)
+    --pull-graphics: Version of graphics repo to package ("latest" or "release,latest" uses https://repo.radeon.com/graphics/latest/el/10/main/x86_64/ and reports its version in the summary)
     --pull-tag: Build date in YYYYMMDD format (optional, defaults to today)
     --pull-run-id: Workflow run ID (optional, auto-detected if empty)
     --pull-pkg: Base package name
@@ -18,6 +19,7 @@ Outputs written to GITHUB_OUTPUT:
     * rocm_version: The ROCm version of the nightly build of ROCm packages.
     * gfx_archs: GFX architectures (comma-separated)
     * pull_amdgpu: AMDGPU version
+    * pull_graphics: Graphics repo version
     * pull_pkg: Package name
     * pull_tag: Build date in YYYYMMDD format
     * pull_run_id: GitHub Actions run ID of the nightly build of ROCm packages.
@@ -42,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from github_actions_utils import gha_set_output, gha_append_step_summary
 
 NIGHTLY_BASE_URL = "https://nightly.repo.amd.com/rocm/core/packages"
+GRAPHICS_LATEST_URL = "https://repo.radeon.com/graphics/latest/el/10/main/x86_64/"
 
 
 def fetch_index(url: str, retries: int = 3) -> str:
@@ -240,6 +243,31 @@ def get_amdgpu_driver_version() -> str | None:
     sys.exit(1)
 
 
+def get_graphics_latest_version() -> str | None:
+    """Parse the version (e.g. "26.17") of the amdgpu package in the 'latest' graphics repo.
+
+    Example package: amdgpu-26.17.26170000-2428522.el10.x86_64.rpm -> 26.17
+    Returns None if the version cannot be determined.
+    """
+    try:
+        html = fetch_index(url=GRAPHICS_LATEST_URL)
+    except (HTTPError, URLError) as e:
+        print(f"WARNING: Failed to fetch {GRAPHICS_LATEST_URL}: {e}")
+        return None
+
+    matches = re.findall(
+        pattern=r"amdgpu-(\d+)\.(\d+)\.\d+-\d+\.el10\.x86_64\.rpm", string=html
+    )
+    if not matches:
+        print(f"WARNING: Could not find amdgpu package in {GRAPHICS_LATEST_URL}")
+        return None
+
+    major, minor = max(matches, key=lambda m: (int(m[0]), int(m[1])))
+    version = f"{major}.{minor}"
+    print(f"Latest graphics version: {version}")
+    return f"release,{version}"
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Setup parameters for Linux runfile installer workflow"
@@ -252,6 +280,11 @@ def main():
     )
     parser.add_argument(
         "--pull-amdgpu", default="", help="Version of amdgpu to package"
+    )
+    parser.add_argument(
+        "--pull-graphics",
+        default="",
+        help="Version of graphics repo to package. If set to 'latest', resolve it by getting actual version from package amdrocm from link https://repo.radeon.com/graphics/latest/el/10/main/x86_64/",
     )
     parser.add_argument(
         "--pull-tag",
@@ -268,6 +301,7 @@ def main():
     # Read from command-line arguments
     gfx_archs = args.gfx_archs
     pull_amdgpu = args.pull_amdgpu
+    pull_graphics = args.pull_graphics
     pull_tag = args.pull_tag
     pull_run_id = args.pull_run_id
     pull_pkg = args.pull_pkg
@@ -318,10 +352,19 @@ def main():
         print(f"Using provided PULL_AMDGPU={pull_amdgpu}")
         sources["pull_amdgpu"] = "provided"
 
+    # If 'latest', look up the version of the latest graphics repo
+    if pull_graphics == "latest":
+        pull_graphics = get_graphics_latest_version()
+        sources["pull_graphics"] = "auto-detected"
+    else:
+        print(f"Using provided PULL_GRAPHICS={pull_graphics}")
+        sources["pull_graphics"] = "provided"
+
     outputs["gfx_archs"] = gfx_archs
     outputs["pull_run_id"] = pull_run_id
     outputs["pull_tag"] = pull_tag
     outputs["pull_amdgpu"] = pull_amdgpu
+    outputs["pull_graphics"] = pull_graphics
     outputs["pull_pkg"] = pull_pkg
     outputs["rocm_version"] = rocm_version
 
@@ -341,6 +384,7 @@ def main():
 | PULL_RUN_ID | `{pull_run_id}` | {sources["pull_run_id"]} |
 | GFX_ARCHS | `{gfx_archs}` | {sources["gfx_archs"]} |
 | PULL_AMDGPU | `{pull_amdgpu}` | {sources["pull_amdgpu"]} |
+| PULL_GRAPHICS | `{pull_graphics}` | {sources["pull_graphics"]} |
 | PULL_PKG | `{pull_pkg}` | {sources["pull_pkg"]} |
 
 </details>
