@@ -131,7 +131,7 @@ jobs:
         run: echo "label=az-linux-scale-rocm-small-prod" >> "$GITHUB_OUTPUT"
 
   build_linux_runfile_installer:
-    permission:
+    permissions:
       id-token: write
     needs: auto-choose-runner
     name: Build and Release Linux Runfile Installer
