@@ -103,7 +103,6 @@ on:
         type: boolean
         default: false
 permissions:
-  id-token: write
   contents: read
 
 run-name: Build Linux Runfile Installer Test job (${{ inputs.rocm_version }}, ${{ inputs.release_type }}, ${{ inputs.pull_type }}, ${{ inputs.pull_tag }}, ${{ inputs.gfx_archs }}, ${{ inputs.pull_run_id }})
@@ -132,6 +131,8 @@ jobs:
         run: echo "label=az-linux-scale-rocm-small-prod" >> "$GITHUB_OUTPUT"
 
   build_linux_runfile_installer:
+    permission:
+      id-token: write
     needs: auto-choose-runner
     name: Build and Release Linux Runfile Installer
     runs-on: ${{ needs.auto-choose-runner.outputs.runner }}
