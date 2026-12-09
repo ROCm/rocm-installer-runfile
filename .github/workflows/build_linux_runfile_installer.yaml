@@ -107,15 +107,39 @@ on:
         type: boolean
         default: false
 permissions:
-  id-token: write
   contents: read
 
 run-name: Build Linux Runfile Installer Test job (${{ inputs.rocm_version }}, ${{ inputs.release_type }}, ${{ inputs.pull_type }}, ${{ inputs.pull_tag }}, ${{ inputs.gfx_archs }}, ${{ inputs.pull_run_id }})
 
 jobs:
+  auto-choose-runner:
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    outputs:
+      runner: ${{ steps.pick.outputs.label || steps.fallback.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          repository: ROCm/therock-ci-config
+          path: ci-config
+          persist-credentials: false
+        continue-on-error: true
+      - id: pick
+        if: steps.checkout.outcome == 'success'
+        run: |
+          python3 ci-config/ci_config_cli.py build-runner --platform=linux --pool=small --output=github
+      - id: fallback
+        if: steps.checkout.outcome != 'success'
+        run: echo "label=az-linux-scale-rocm-small-prod" >> "$GITHUB_OUTPUT"
+
   build_linux_runfile_installer:
+    permissions:
+      id-token: write
+    needs: auto-choose-runner
     name: Build and Release Linux Runfile Installer
-    runs-on: az-linux-scale-rocm-small-prod
+    runs-on: ${{ needs.auto-choose-runner.outputs.runner }}
     container:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:d6ae5712a9c7e8b88281d021e907b312cd8a26295b95690baef3e8dde4805858
     defaults:
@@ -201,7 +225,7 @@ jobs:
 
       - name: Configure AWS Credentials for runfile S3 bucket
         if: ${{ env.UPLOAD_TO_S3 == 'true' }}
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
         with:
           aws-region: us-east-1
           role-to-assume: arn:aws:iam::324352301041:role/therock-repo-${{ inputs.release_type }}-core-linux-installers
