@@ -158,7 +158,7 @@ jobs:
           if [[ -n "$GFX_ARCHS" ]]; then
             args="$args rocm-archs=$GFX_ARCHS"
           fi
-          
+
           if [[ -n "$PULL_AMDGPU" ]]; then
             args="$args pullamdgpu=$PULL_AMDGPU"
           fi
@@ -170,7 +170,7 @@ jobs:
           if [[ -n "$PULL_TAG" ]]; then
             args="$args pulltag=$PULL_TAG"
           fi
-          
+
           if [[ -n "$PULL_RUN_ID" ]]; then
             args="$args pullrunid=$PULL_RUN_ID"
           fi
