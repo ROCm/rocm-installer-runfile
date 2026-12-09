@@ -42,6 +42,7 @@ from urllib.request import urlopen
 sys.path.insert(0, str(Path(__file__).parent))
 
 from github_actions_utils import gha_set_output, gha_append_step_summary
+from amd_repo_utils import get_amdgpu_driver_version, get_graphics_latest_version
 
 NIGHTLY_BASE_URL = "https://nightly.repo.amd.com/rocm/core/packages"
 GRAPHICS_LATEST_URL = "https://repo.radeon.com/graphics/latest/el/10/main/x86_64/"
@@ -206,66 +207,6 @@ def fetch_gfx_archs(pull_tag: str, pull_run_id: str) -> str:
     print(f"Common GFX architectures: {gfx_archs}")
 
     return gfx_archs
-
-
-def get_amdgpu_driver_version() -> str | None:
-    """Fetch the latest AMDGPU driver version from AMD docs."""
-    url = "https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/"
-
-    amdgpu_html = fetch_index(url=url)
-
-    # Find line containing 'AMD GPU Driver (amdgpu)' and extract version
-    match = re.search(
-        pattern=r"AMD GPU Driver \(amdgpu\).*?(\d+\.\d+\.\d+)", string=amdgpu_html
-    )
-    if match:
-        latest_released_amdgpu = match.group(1)
-        print(f"Latest released AMDGPU driver: {latest_released_amdgpu}")
-        # If there's a patched version in banner and it ends in 0 (eg 31.50.0)
-        # then drop the .0 when setting amdgpu value because https://repo.radeon.com/amdgpu/
-        # doesn't list patch versions if they end in .0
-        latest_released_amdgpu_split = latest_released_amdgpu.split(".")
-        if len(latest_released_amdgpu_split) == 3:
-            major, minor, patch = (
-                latest_released_amdgpu_split[0],
-                latest_released_amdgpu_split[1],
-                latest_released_amdgpu_split[2],
-            )
-            if patch == "0":
-                print(
-                    f"Set latest_released_amdgpu to {latest_released_amdgpu} by dropping patch version because patch version ends in .0"
-                )
-                latest_released_amdgpu = f"{major}.{minor}"
-        return f"release,{latest_released_amdgpu}"
-    print(
-        f"ERROR: Unable to auto-detect the latest release version of the amdgpu driver here: {url}"
-    )
-    sys.exit(1)
-
-
-def get_graphics_latest_version() -> str | None:
-    """Parse the version (e.g. "26.17") of the amdgpu package in the 'latest' graphics repo.
-
-    Example package: amdgpu-26.17.26170000-2428522.el10.x86_64.rpm -> 26.17
-    Returns None if the version cannot be determined.
-    """
-    try:
-        html = fetch_index(url=GRAPHICS_LATEST_URL)
-    except (HTTPError, URLError) as e:
-        print(f"WARNING: Failed to fetch {GRAPHICS_LATEST_URL}: {e}")
-        return None
-
-    matches = re.findall(
-        pattern=r"amdgpu-(\d+)\.(\d+)\.\d+-\d+\.el10\.x86_64\.rpm", string=html
-    )
-    if not matches:
-        print(f"WARNING: Could not find amdgpu package in {GRAPHICS_LATEST_URL}")
-        return None
-
-    major, minor = max(matches, key=lambda m: (int(m[0]), int(m[1])))
-    version = f"{major}.{minor}"
-    print(f"Latest graphics version: {version}")
-    return f"release,{version}"
 
 
 def main():

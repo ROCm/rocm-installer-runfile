@@ -20,12 +20,13 @@ concurrency:
 
 jobs:
   setup:
-    name: Get latest ROCm and AMDGPU Driver Version
+    name: Get latest ROCm, AMDGPU Driver Version and Graphics Repo Version
     runs-on: ubuntu-26.04
     outputs:
-      rocm_version: ${{ steps.params.outputs.rocm_version }}  # Set by script setup_runfile_installer_ci.py
-      pull_amdgpu: ${{ steps.params.outputs.pull_amdgpu }}
-      pull_run_id: ${{ steps.params.outputs.pull_run_id }}
+      rocm_version: ${{ steps.params.outputs.rocm_version }}       # Set by script setup_runfile_installer_ci.py
+      pull_amdgpu: ${{ steps.params.outputs.pull_amdgpu }}         # Set by script setup_runfile_installer_ci.py
+      pull_graphics: ${{ steps.params.outputs.pull_graphics }}     # Set by script setup_runfile_installer_ci.py
+      pull_run_id: ${{ steps.params.outputs.pull_run_id }}         # Set by script setup_runfile_installer_ci.py
 
     steps:
      - name: Checkout repository
@@ -56,5 +57,6 @@ jobs:
       pull_pkg: amdrocm-core-sdk
       gfx_archs: gfx1100
       pull_amdgpu: ${{ needs.setup.outputs.pull_amdgpu }}
+      pull_graphics: ${{ needs.setup.outputs.pull_graphics }}
       pull_run_id: ${{ needs.setup.outputs.pull_run_id }}
       upload_to_s3: false

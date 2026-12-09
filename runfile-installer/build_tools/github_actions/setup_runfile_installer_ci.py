@@ -22,6 +22,7 @@ from urllib.request import urlopen
 sys.path.insert(0, str(Path(__file__).parent))
 
 from github_actions_utils import gha_append_step_summary, gha_set_output
+from amd_repo_utils import get_amdgpu_driver_version, get_graphics_latest_version
 
 STABLE_DEB_INDEX_URL = (
     "https://stable.repo.amd.com/rocm/core/packages/deb/pool/main/index.html"
@@ -69,28 +70,6 @@ def fetch_latest_rocm_version() -> str:
     return latest
 
 
-def get_amdgpu_driver_version() -> str:
-    """Fetch the latest released AMDGPU driver version from AMD instinct docs."""
-    url = "https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/"
-    html = fetch_index(url)
-
-    match = re.search(r"AMD GPU Driver \(amdgpu\).*?(\d+\.\d+\.\d+)", html)
-    if not match:
-        print(f"ERROR: Unable to auto-detect amdgpu driver version from {url}")
-        sys.exit(1)
-
-    version = match.group(1)
-    print(f"Latest released AMDGPU driver: {version}")
-
-    major, minor, patch = version.split(".")
-    # Drop .0 patch — https://repo.radeon.com/amdgpu/ doesn't list patch versions ending in .0
-    if patch == "0":
-        version = f"{major}.{minor}"
-        print(f"Dropped .0 patch suffix: {version}")
-
-    return f"release,{version}"
-
-
 def derive_pull_run_id(rocm_version):
     """
     Parse only MAJOR and MINOR version from rocm_version.
@@ -114,10 +93,16 @@ def main():
         default="latest",
         help="AMDGPU driver version (default: 'latest' to auto-detect)",
     )
+    parser.add_argument(
+        "--pull-graphics",
+        default="latest",
+        help="graphics repo version (default: 'latest' to auto-detect)",
+    )
 
     args = parser.parse_args()
 
     pull_amdgpu = args.pull_amdgpu
+    pull_graphics = args.pull_graphics
 
     sources = {}
 
@@ -134,9 +119,17 @@ def main():
         print(f"Using provided PULL_AMDGPU={pull_amdgpu}")
         sources["pull_amdgpu"] = "provided"
 
+    if pull_graphics == "latest":
+        pull_graphics = get_graphics_latest_version()
+        sources["pull_graphics"] = "auto-detected"
+    else:
+        print(f"Using provided PULL_GRAPHICS={pull_graphics}")
+        sources["pull_graphics"] = "provided"
+
     outputs = {
         "rocm_version": rocm_version,
         "pull_amdgpu": pull_amdgpu,
+        "pull_graphics": pull_graphics,
         "pull_run_id": pull_run_id,
     }
 
@@ -152,6 +145,7 @@ def main():
 | ROCM_VERSION | `{rocm_version}` | {sources["rocm_version"]} |
 | PULL_RUN_ID | `{pull_run_id}` | {sources["pull_run_id"]} |
 | PULL_AMDGPU | `{pull_amdgpu}` | {sources["pull_amdgpu"]} |
+| PULL_GRAPHICS | `{pull_graphics}` | {sources["pull_graphics"]} |
 
 </details>
 """
