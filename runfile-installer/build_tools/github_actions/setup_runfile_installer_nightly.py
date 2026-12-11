@@ -4,7 +4,7 @@
 This script handles:
 1. Reading workflow inputs from command-line arguments
 2. Auto-detecting pull_run_id and pull_tag from latest nightly build if BOTH are not provided.
-3. Auto-detecting GFX architectures if gfx_archs is "all", otherwise use gfx arch that user passes in.
+3. Auto-detecting GFX architectures if gfx_archs is "all", use gfx architecture user provided or if it's empty, then user build default from the runfile build config file (eg nightly.config)
 
 Command-line arguments:
     --rocm-version: ROCm version (optional, reads from index.html file from latest nightly build.)
@@ -276,6 +276,8 @@ def main():
     if gfx_archs == "all":
         gfx_archs = fetch_gfx_archs(pull_tag=pull_tag, pull_run_id=pull_run_id)
         sources["gfx_archs"] = "auto-detected"
+    elif gfx_archs == "":
+        sources["gfx_archs"] = "not set - build default"
     else:
         print(f"Using provided GFX_ARCHS={gfx_archs}")
         sources["gfx_archs"] = "provided"
