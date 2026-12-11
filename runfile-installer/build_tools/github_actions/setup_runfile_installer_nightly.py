@@ -277,7 +277,8 @@ def main():
         gfx_archs = fetch_gfx_archs(pull_tag=pull_tag, pull_run_id=pull_run_id)
         sources["gfx_archs"] = "auto-detected"
     elif gfx_archs == "":
-        sources["gfx_archs"] = "not set - build default"
+        print("GFX_ARCHS not set, build will use its default")
+        sources["gfx_archs"] = "default"
     else:
         print(f"Using provided GFX_ARCHS={gfx_archs}")
         sources["gfx_archs"] = "provided"
@@ -314,6 +315,9 @@ def main():
     # Write all outputs
     gha_set_output(outputs)
 
+    # Empty GFX_ARCHS means the build uses its own default, so avoid rendering an empty code span
+    gfx_archs_display = f"`{gfx_archs}`" if gfx_archs else "_(build default)_"
+
     # Write prettified summary
     summary = f"""## Runfile Installer Setup Complete
 
@@ -325,7 +329,7 @@ def main():
 | ROCM_VERSION | `{rocm_version}` | {sources["rocm_version"]} |
 | PULL_TAG | `{pull_tag}` | {sources["pull_tag"]} |
 | PULL_RUN_ID | `{pull_run_id}` | {sources["pull_run_id"]} |
-| GFX_ARCHS | `{gfx_archs}` | {sources["gfx_archs"]} |
+| GFX_ARCHS | {gfx_archs_display} | {sources["gfx_archs"]} |
 | PULL_AMDGPU | `{pull_amdgpu}` | {sources["pull_amdgpu"]} |
 | PULL_GRAPHICS | `{pull_graphics}` | {sources["pull_graphics"]} |
 | PULL_PKG | `{pull_pkg}` | {sources["pull_pkg"]} |
