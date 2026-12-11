@@ -4,12 +4,13 @@
 This script handles:
 1. Reading workflow inputs from command-line arguments
 2. Auto-detecting pull_run_id and pull_tag from latest nightly build if BOTH are not provided.
-3. Auto-detecting GFX architectures if gfx_archs is "all", otherwise use gfx arch that user passes in.
+3. Auto-detecting GFX architectures if gfx_archs is "all", use gfx architecture user provided or if it's empty, then user build default from the runfile build config file (eg nightly.config)
 
 Command-line arguments:
     --rocm-version: ROCm version (optional, reads from index.html file from latest nightly build.)
     --gfx-archs: GFX architectures to build ("all" for auto-detect)
     --pull-amdgpu: Version of amdgpu to package (optional, auto-detects latest released amdgpu from instinct docs)
+    --pull-graphics: Version of graphics repo to package ("latest" or "release,latest" uses https://repo.radeon.com/graphics/latest/el/10/main/x86_64/ and reports its version in the summary)
     --pull-tag: Build date in YYYYMMDD format (optional, defaults to today)
     --pull-run-id: Workflow run ID (optional, auto-detected if empty)
     --pull-pkg: Base package name
@@ -18,6 +19,7 @@ Outputs written to GITHUB_OUTPUT:
     * rocm_version: The ROCm version of the nightly build of ROCm packages.
     * gfx_archs: GFX architectures (comma-separated)
     * pull_amdgpu: AMDGPU version
+    * pull_graphics: Graphics repo version
     * pull_pkg: Package name
     * pull_tag: Build date in YYYYMMDD format
     * pull_run_id: GitHub Actions run ID of the nightly build of ROCm packages.
@@ -40,8 +42,10 @@ from urllib.request import urlopen
 sys.path.insert(0, str(Path(__file__).parent))
 
 from github_actions_utils import gha_set_output, gha_append_step_summary
+from amd_repo_utils import get_amdgpu_driver_version, get_graphics_latest_version
 
 NIGHTLY_BASE_URL = "https://nightly.repo.amd.com/rocm/core/packages"
+GRAPHICS_LATEST_URL = "https://repo.radeon.com/graphics/latest/el/10/main/x86_64/"
 
 
 def fetch_index(url: str, retries: int = 3) -> str:
@@ -205,41 +209,6 @@ def fetch_gfx_archs(pull_tag: str, pull_run_id: str) -> str:
     return gfx_archs
 
 
-def get_amdgpu_driver_version() -> str | None:
-    """Fetch the latest AMDGPU driver version from AMD docs."""
-    url = "https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/"
-
-    amdgpu_html = fetch_index(url=url)
-
-    # Find line containing 'AMD GPU Driver (amdgpu)' and extract version
-    match = re.search(
-        pattern=r"AMD GPU Driver \(amdgpu\).*?(\d+\.\d+\.\d+)", string=amdgpu_html
-    )
-    if match:
-        latest_released_amdgpu = match.group(1)
-        print(f"Latest released AMDGPU driver: {latest_released_amdgpu}")
-        # If there's a patched version in banner and it ends in 0 (eg 31.50.0)
-        # then drop the .0 when setting amdgpu value because https://repo.radeon.com/amdgpu/
-        # doesn't list patch versions if they end in .0
-        latest_released_amdgpu_split = latest_released_amdgpu.split(".")
-        if len(latest_released_amdgpu_split) == 3:
-            major, minor, patch = (
-                latest_released_amdgpu_split[0],
-                latest_released_amdgpu_split[1],
-                latest_released_amdgpu_split[2],
-            )
-            if patch == "0":
-                print(
-                    f"Set latest_released_amdgpu to {latest_released_amdgpu} by dropping patch version because patch version ends in .0"
-                )
-                latest_released_amdgpu = f"{major}.{minor}"
-        return f"release,{latest_released_amdgpu}"
-    print(
-        f"ERROR: Unable to auto-detect the latest release version of the amdgpu driver here: {url}"
-    )
-    sys.exit(1)
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="Setup parameters for Linux runfile installer workflow"
@@ -252,6 +221,11 @@ def main():
     )
     parser.add_argument(
         "--pull-amdgpu", default="", help="Version of amdgpu to package"
+    )
+    parser.add_argument(
+        "--pull-graphics",
+        default="",
+        help="Version of graphics repo to package. If set to 'latest', resolve it by getting actual version from package amdrocm from link https://repo.radeon.com/graphics/latest/el/10/main/x86_64/",
     )
     parser.add_argument(
         "--pull-tag",
@@ -268,6 +242,7 @@ def main():
     # Read from command-line arguments
     gfx_archs = args.gfx_archs
     pull_amdgpu = args.pull_amdgpu
+    pull_graphics = args.pull_graphics
     pull_tag = args.pull_tag
     pull_run_id = args.pull_run_id
     pull_pkg = args.pull_pkg
@@ -301,6 +276,9 @@ def main():
     if gfx_archs == "all":
         gfx_archs = fetch_gfx_archs(pull_tag=pull_tag, pull_run_id=pull_run_id)
         sources["gfx_archs"] = "auto-detected"
+    elif gfx_archs == "":
+        print("GFX_ARCHS not set, build will use its default")
+        sources["gfx_archs"] = "default"
     else:
         print(f"Using provided GFX_ARCHS={gfx_archs}")
         sources["gfx_archs"] = "provided"
@@ -318,15 +296,27 @@ def main():
         print(f"Using provided PULL_AMDGPU={pull_amdgpu}")
         sources["pull_amdgpu"] = "provided"
 
+    # If 'latest', look up the version of the latest graphics repo
+    if pull_graphics == "latest":
+        pull_graphics = get_graphics_latest_version()
+        sources["pull_graphics"] = "auto-detected"
+    else:
+        print(f"Using provided PULL_GRAPHICS={pull_graphics}")
+        sources["pull_graphics"] = "provided"
+
     outputs["gfx_archs"] = gfx_archs
     outputs["pull_run_id"] = pull_run_id
     outputs["pull_tag"] = pull_tag
     outputs["pull_amdgpu"] = pull_amdgpu
+    outputs["pull_graphics"] = pull_graphics
     outputs["pull_pkg"] = pull_pkg
     outputs["rocm_version"] = rocm_version
 
     # Write all outputs
     gha_set_output(outputs)
+
+    # Empty GFX_ARCHS means the build uses its own default, so avoid rendering an empty code span
+    gfx_archs_display = f"`{gfx_archs}`" if gfx_archs else "_(build default)_"
 
     # Write prettified summary
     summary = f"""## Runfile Installer Setup Complete
@@ -339,8 +329,9 @@ def main():
 | ROCM_VERSION | `{rocm_version}` | {sources["rocm_version"]} |
 | PULL_TAG | `{pull_tag}` | {sources["pull_tag"]} |
 | PULL_RUN_ID | `{pull_run_id}` | {sources["pull_run_id"]} |
-| GFX_ARCHS | `{gfx_archs}` | {sources["gfx_archs"]} |
+| GFX_ARCHS | {gfx_archs_display} | {sources["gfx_archs"]} |
 | PULL_AMDGPU | `{pull_amdgpu}` | {sources["pull_amdgpu"]} |
+| PULL_GRAPHICS | `{pull_graphics}` | {sources["pull_graphics"]} |
 | PULL_PKG | `{pull_pkg}` | {sources["pull_pkg"]} |
 
 </details>

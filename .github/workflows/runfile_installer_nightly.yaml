@@ -15,6 +15,10 @@ on:
         description: Version of amdgpu to be packaged into runfile installer. If set to latest, it will automatically get version of latest released amdgpu driver from https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/
         type: string
         default: "latest" # If set to latest, script automatically gets the version of the latest released amdgpu driver
+      pull_graphics:
+        description: Version of graphics repo to be packaged into runfile installer. If set to latest, it will automatically get version of latest released amdgpu driver from https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/
+        type: string
+        default: "latest" # If set to latest, script uses 'latest' graphics packages from repo https://repo.radeon.com/graphics/latest/el/10/main/x86_64/
       pull_tag:
         description: Build date in format YYYYMMDD. If empty, will use today's date.
         type: string
@@ -52,6 +56,7 @@ jobs:
     env:
       GFX_ARCHS: ${{ inputs.gfx_archs }}
       PULL_AMDGPU: ${{ inputs.pull_amdgpu || 'latest' }}
+      PULL_GRAPHICS: ${{ inputs.pull_graphics || 'latest' }}
       PULL_TAG: ${{ inputs.pull_tag }}
       PULL_RUN_ID: ${{ inputs.pull_run_id }}
       PULL_PKG: ${{ inputs.pull_pkg || 'amdrocm-core-sdk' }}
@@ -61,6 +66,7 @@ jobs:
       pull_run_id: ${{ steps.params.outputs.pull_run_id }}
       gfx_archs: ${{ steps.params.outputs.gfx_archs }}
       pull_amdgpu: ${{ steps.params.outputs.pull_amdgpu }}
+      pull_graphics: ${{ steps.params.outputs.pull_graphics }}
       pull_pkg: ${{ steps.params.outputs.pull_pkg }}
     steps:
       - name: Checkout repository
@@ -81,6 +87,7 @@ jobs:
           python ./build_tools/github_actions/setup_runfile_installer_nightly.py \
             --gfx-archs "$GFX_ARCHS" \
             --pull-amdgpu "$PULL_AMDGPU" \
+            --pull-graphics "$PULL_GRAPHICS" \
             --pull-tag "$PULL_TAG" \
             --pull-run-id "$PULL_RUN_ID" \
             --pull-pkg "$PULL_PKG"
@@ -97,7 +104,8 @@ jobs:
       pull_run_id: ${{ needs.setup.outputs.pull_run_id }}
       pull_pkg: ${{ needs.setup.outputs.pull_pkg }}
       gfx_archs: ${{ needs.setup.outputs.gfx_archs }}
-      pull_amdgpu: ${{ needs.setup.outputs.pull_amdgpu || 'latest' }}
+      pull_amdgpu: ${{ needs.setup.outputs.pull_amdgpu || 'release,latest' }}
+      pull_graphics: ${{ needs.setup.outputs.pull_graphics || 'release,latest' }}
     permissions:
       id-token: write
       contents: read
@@ -114,7 +122,8 @@ jobs:
       pull_run_id: ${{ needs.setup.outputs.pull_run_id }}
       pull_pkg: ${{ needs.setup.outputs.pull_pkg }}
       gfx_archs: ${{ needs.setup.outputs.gfx_archs }}
-      pull_amdgpu: ${{ needs.setup.outputs.pull_amdgpu || 'latest' }}
+      pull_amdgpu: ${{ needs.setup.outputs.pull_amdgpu || 'release,latest' }}
+      pull_graphics: ${{ needs.setup.outputs.pull_graphics  || 'release,latest' }}
       include_test_packages: true
     permissions:
       id-token: write
