@@ -99,8 +99,7 @@ def print_progress(downloaded: int, total: int, elapsed: float, interactive: boo
     speed = downloaded / elapsed if elapsed > 0 else 0
     if total:
         message = (
-            f"  {downloaded / total:6.1%}  {format_size(downloaded)} / {format_size(total)}"
-            f"  {format_size(speed)}/s"
+            f"  {downloaded / total:6.1%}  {format_size(downloaded)} / {format_size(total)}" f"  {format_size(speed)}/s"
         )
     else:
         message = f"  {format_size(downloaded)}  {format_size(speed)}/s"
@@ -128,9 +127,7 @@ def download(url: str) -> str:
 
     print(f"Downloading {url} -> {dest}")
     try:
-        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT) as response, open(
-            partial, "wb"
-        ) as out:
+        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT) as response, open(partial, "wb") as out:
             total = int(response.headers.get("Content-Length") or 0)
             downloaded = 0
             start = last_print = time.monotonic()
@@ -208,11 +205,10 @@ def extract_runfile(runfile_path: str) -> str:
 def resolve_content_path(content_path: str) -> str:
     path = os.path.abspath(os.path.expanduser(content_path))
     if not os.path.isdir(path):
-        print(
-            f"ERROR: content path not found or not a directory: {path}", file=sys.stderr
-        )
+        print(f"ERROR: content path not found or not a directory: {path}", file=sys.stderr)
         sys.exit(1)
     return path
+
 
 def _verify_content_file(file_path: str) -> bool:
     """Returns True if file located in file_path exists and is valid, returns False otherwise.
@@ -229,9 +225,7 @@ def _verify_content_file(file_path: str) -> bool:
     if content_file.exists():
         content_file_stats = content_file.stat()
         if content_file_stats.st_size == 0:
-            print(
-                f"ERROR: Content file {content_file} size is 0 bytes but should he higher!"
-            )
+            print(f"ERROR: Content file {content_file} size is 0 bytes but should he higher!")
             is_valid = False
     else:
         print(f"ERROR: Content file {content_file} does not exist but it should")
@@ -260,7 +254,7 @@ def verify_content_files(gfx_list: list, content_path: str) -> bool:
             is_valid = False
 
     # Validate amdgpu content file
-    amdgpu_file_path =  f"{content_path}/component-amdgpu/content-amdgpu.tar.xz"
+    amdgpu_file_path = f"{content_path}/component-amdgpu/content-amdgpu.tar.xz"
     if not _verify_content_file(amdgpu_file_path):
         is_valid = False
 
@@ -332,9 +326,7 @@ def verify_required_deps(gfx_list: list, distro_list: list, content_path: str) -
         is_valid = False
 
     # Validate amdgpu deps
-    if not verify_required_deps_amdgpu(
-        distro_list=distro_list, content_path=content_path
-    ):
+    if not verify_required_deps_amdgpu(distro_list=distro_list, content_path=content_path):
         is_valid = False
 
     return is_valid
@@ -347,6 +339,7 @@ def cleanup_created_paths():
             shutil.rmtree(path, ignore_errors=True)
         elif os.path.exists(path):
             os.remove(path)
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -436,7 +429,7 @@ def validate(args):
     # runfile creates a base "gfx arch" for deps for non-gfx specific ROCm packages.
     args.gfx_list.add("base")
     gfx_list = list(args.gfx_list)
-    
+
     if not verify_content_files(gfx_list=gfx_list, content_path=content_path):
         is_valid = False
 
