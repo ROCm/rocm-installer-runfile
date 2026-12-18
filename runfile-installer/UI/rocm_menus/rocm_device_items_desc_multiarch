@@ -16,7 +16,7 @@ Professional workstation and server graphics cards
 RDNA 4 - Radeon AI PRO R9700/R9600D professional GPUs (Navi 48)
 RDNA 3 - Radeon PRO W7900/W7800 workstation GPUs (Navi 31)
 RDNA 3 - Radeon PRO W7700 workstation GPU (Navi 32)
-RDNA 3 - Radeon PRO W7600/W7500/W7400 workstation GPUs (Navi 33)
+RDNA 3 - Radeon PRO W7600/W7500/W7500M/W7400 workstation GPUs (Navi 33)
 RDNA 2 - Radeon PRO W6800 workstation GPU
 RDNA 2 - Radeon PRO W6600 workstation GPU
 RDNA 1 - Radeon PRO 5600 XT workstation GPU
@@ -29,7 +29,7 @@ RDNA 4 - Radeon RX 9050 series gaming GPUs (Navi 44)
 RDNA 3 - High-end RX 7900 series gaming GPUs (Navi 31)
 RDNA 3 - Radeon RX 7800 XT gaming GPU (Navi 32)
 RDNA 3 - Mid-range RX 7700 series gaming GPUs (Navi 32)
-RDNA 3 - Mainstream RX 7600 series gaming GPUs (Navi 33)
+RDNA 3 - Mainstream RX 7650 GRE/7600 XT/7600/7400 gaming GPUs (Navi 33)
 RDNA 2 - High-end RX 6950/6900/6800 series gaming GPUs
 RDNA 2 - Mid-range RX 6750/6700 series gaming GPUs
 RDNA 2 - Mainstream RX 6650/6600 series gaming GPUs
@@ -56,9 +56,9 @@ RDNA 3.5 - Ryzen AI Max PRO 3xx Series (Radeon 8050S/8040S graphics)
 RDNA 3.5 - Ryzen AI 9 HX PRO 3xx Series (Radeon 890M graphics)
 RDNA 3.5 - Ryzen AI 7 PRO 350 (Radeon 860M graphics)
 RDNA 3.5 - Ryzen AI 5 PRO 340 (Radeon 840M graphics)
-RDNA 3 - Ryzen PRO 7 2xx Series (Radeon 780M graphics)
-RDNA 3 - Ryzen PRO 5 2xx Series (Radeon 760M graphics)
-RDNA 3 - Ryzen PRO 2xx Series (Radeon 740M graphics)
+RDNA 3 - Ryzen PRO 7 2xx Series (Radeon 780M/740M graphics)
+RDNA 3 - Ryzen PRO 5 2xx Series (Radeon 760M/740M graphics)
+RDNA 3 - Ryzen PRO 3 2xx Series (Radeon 740M graphics)
 RDNA 3 - Ryzen PRO 7xxx Series (Radeon 780M graphics)
 GCN 5 - Ryzen PRO 4xxx Series desktop APUs
 Consumer laptops - Ryzen processors with integrated GPU
@@ -81,10 +81,12 @@ RDNA 3.5 - Ryzen AI 7 350/345 (Radeon 860M/840M graphics)
 RDNA 3.5 - Ryzen AI 5 340 (Radeon 840M graphics)
 RDNA 3.5 - Ryzen AI 5 330 (Radeon 820M graphics)
 RDNA 3 - Ryzen 9 2xx Series (Radeon 780M graphics)
-RDNA 3 - Ryzen 7 2xx Series (Radeon 780M graphics)
-RDNA 3 - Ryzen 5 2xx Series (Radeon 760M graphics)
-RDNA 3 - Ryzen 2xx Series (Radeon 740M graphics)
-RDNA 3 - Ryzen 1xx Series (Radeon 780M/760M/740M graphics)
+RDNA 3 - Ryzen 7 2xx Series (Radeon 780M/740M graphics)
+RDNA 3 - Ryzen 5 2xx Series (Radeon 760M/740M graphics)
+RDNA 3 - Ryzen 3 2xx Series (Radeon 740M graphics)
+RDNA 3 - Ryzen 9 1xx Series (Radeon 780M graphics)
+RDNA 3 - Ryzen 7 1xx Series (Radeon 760M graphics)
+RDNA 3 - Ryzen 5 1xx Series (Radeon 740M graphics)
 RDNA 2 - Radeon 680M integrated graphics
 RDNA 2 - Raphael desktop integrated GPU
 RDNA 2 - Van Gogh handheld APU
