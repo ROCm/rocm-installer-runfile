@@ -67,6 +67,7 @@ def version_key(value: str) -> list:
 
 
 def is_url(value: str) -> bool:
+    """Return True if value is an http or https URL."""
     return urllib.parse.urlparse(value).scheme in ("http", "https")
 
 
@@ -92,6 +93,7 @@ def url_exists(url: str) -> bool:
 
 
 def format_size(num_bytes: float) -> str:
+    """Format a byte count as a readable string, e.g. 1536 -> '1.5 KB'."""
     for unit in ("B", "KB", "MB", "GB"):
         if num_bytes < 1024 or unit == "GB":
             return f"{num_bytes:.1f} {unit}"
@@ -99,6 +101,7 @@ def format_size(num_bytes: float) -> str:
 
 
 def print_progress(downloaded: int, total: int, elapsed: float, interactive: bool):
+    """Print download percent, sizes and speed; rewrites a single line when run in a terminal."""
     speed = downloaded / elapsed if elapsed > 0 else 0
     if total:
         message = (
@@ -209,6 +212,7 @@ def extract_runfile(runfile_path: str) -> str:
 
 
 def resolve_content_path(content_path: str) -> str:
+    """Return the absolute path of an already-extracted rocm-installer directory; exit with an error if it is not a directory."""
     path = os.path.abspath(os.path.expanduser(content_path))
     if not os.path.isdir(path):
         print(
@@ -219,6 +223,7 @@ def resolve_content_path(content_path: str) -> str:
 
 
 def cleanup_created_paths():
+    """Delete the files and directories this script created (listed in CREATED_PATHS)."""
     for path in CREATED_PATHS:
         print(f"Removing {path}")
         if os.path.isdir(path):
@@ -424,6 +429,7 @@ def validate_required_deps(
 
 
 def parse_args(argv=None):
+    """Parse and validate command-line arguments."""
     parser = argparse.ArgumentParser(
         description=program_description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
