@@ -18,7 +18,7 @@ For each mapped_gfx in mapped_gfx_list:
 
 If user passes --test flag, then validate the content files for the test packages.
 
-For each mapepd_gfx in mapped_gfx_list:
+For each mapped_gfx in mapped_gfx_list:
     Validate file [content_path]/component-rocm/tests-gfxXYZ.tar.xz
 
 """
@@ -81,6 +81,9 @@ def parse_gfx_list(value: str) -> list:
         gfx = gfx.strip()
         if gfx:
             gfx_list.add(gfx)
+
+    if not gfx_list:
+        raise argparse.ArgumentTypeError("must contain at least one gfx architecture")
     return gfx_list
 
 
@@ -426,13 +429,13 @@ def parse_args(argv=None):
         epilog="""\
 examples:
   # Validate a runfile already downloaded locally (extracts it first)
-  %(prog)s ~/rocm-installer-10.4.0.run --gfx-list     gfx900,gfx906,gfx908,gfx90a,gfx90c,gfx942,gfx950,gfx1010,gfx1011,gfx1012,gfx1030,gfx1031,gfx1032,gfx1033,gfx1034,gfx1035,gfx1036,gfx1100,gfx1101,gfx1102,gfx1103,gfx1150,gfx1151,gfx1152,gfx1153,gfx1170,gfx1171,gfx1200,gfx1201,gfx1250
+  %(prog)s ~/rocm-installer-10.4.0.run --gfx-list gfx900,gfx906,gfx908,gfx90a,gfx90c,gfx942,gfx950,gfx1010,gfx1011,gfx1012,gfx1030,gfx1031,gfx1032,gfx1033,gfx1034,gfx1035,gfx1036,gfx1100,gfx1101,gfx1102,gfx1103,gfx1150,gfx1151,gfx1152,gfx1153,gfx1170,gfx1171,gfx1200,gfx1201,gfx1250
 
   # Validate a runfile from a URL (downloads, then extracts)
-  %(prog)s https://nightly.repo.amd.com/rocm/core/linux-installers/rocm-installer-10.4.0.run --gfx-list "gfx942,gfx950"
+  %(prog)s https://nightly.repo.amd.com/rocm/core/linux-installers/rocm-installer-10.4.0.run --gfx-list gfx942,gfx950
 
   # Validate a runfile you already extracted with 'bash <runfile> noexec' and validate the contents of the tarred test packages for each gfx arch.
-  %(prog)s --content-path ~/rocm-installer --gfx-list "gfx942,gfx1100" --test
+  %(prog)s --content-path ~/rocm-installer --gfx-list gfx942,gfx1100 --test
 """,
     )
 
@@ -451,7 +454,7 @@ examples:
     parser.add_argument(
         "--gfx-list",
         type=parse_gfx_list,
-        default=set(),
+        required=True,
         help="Comma-delimited list of gfx architectures the runfile is expected to contain "
         "(e.g. 'gfx942,gfx1100,gfx1201')",
     )
@@ -504,7 +507,6 @@ def validate(args):
         "ub24",
         "ub26",
     ]
-    is_valid = True
 
     # runfile creates a base "gfx arch" for deps for non-gfx specific ROCm packages.
     args.gfx_list.add("base")
