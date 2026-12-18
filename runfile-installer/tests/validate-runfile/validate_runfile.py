@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,11 +15,19 @@ import urllib.request
 CHUNK_SIZE = 1024 * 1024
 REQUEST_TIMEOUT = 30
 
+# Files and directories created by this script (downloaded runfile and extraction dir), removed only with --cleanup.
+CREATED_PATHS = []
+
 
 def parse_gfx_list(value):
     """Split a comma and/or whitespace delimited string into a list of gfx names."""
-    gfx_list = [gfx for gfx in value.split(",") if gfx.strip()]
-    gfx_list.append("base")
+    # gfx_list = [gfx.strip() for gfx in value.split(",") if gfx.strip()]
+
+    gfx_list = set()
+    for gfx in value.split(","):
+        gfx = gfx.strip()
+        if gfx:
+            gfx_list.add(gfx)
     return gfx_list
 
 
@@ -30,6 +38,8 @@ def get_content_gfx_list(gfx_list: list) -> list:
     """Some gfx archs such gfx1100,gfx1101,gfx1102 or gfx1030,gfx1031,gfx1032 use the same artifacts so their contents are grouped under content-gfx110x.tar.xz and content-gfx103x.tar.xz respectively.
     This function maps the gfx_list user passes to their actual content-gfxXYZ.tar.xz file names and returns it as a set.
 
+    Eg gfx_list: gfx90a,gfx1012,gfx1030,gfx1031,gfx1032,gfx1100,gfx1101,gfx1102,gfx1103
+    Eg mapped_gfx_list: gfx90a,gfx101x,gfx110x
     """
     gfx_groups = ["gfx94", "gfx103", "gfx110", "gfx101", "gfx115", "gfx117", "gfx120"]
     gfx_list_set = set(gfx_list)
@@ -78,26 +88,78 @@ def url_exists(url: str) -> bool:
     return False
 
 
+def format_size(num_bytes: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if num_bytes < 1024 or unit == "GB":
+            return f"{num_bytes:.1f} {unit}"
+        num_bytes /= 1024
+
+
+def print_progress(downloaded: int, total: int, elapsed: float, interactive: bool):
+    speed = downloaded / elapsed if elapsed > 0 else 0
+    if total:
+        message = (
+            f"  {downloaded / total:6.1%}  {format_size(downloaded)} / {format_size(total)}"
+            f"  {format_size(speed)}/s"
+        )
+    else:
+        message = f"  {format_size(downloaded)}  {format_size(speed)}/s"
+
+    if interactive:
+        print(f"\r{message}", end="", flush=True)
+    else:
+        print(message, flush=True)
+
+
 def download(url: str) -> str:
-    """Download the URL into a new temporary directory and return the file path."""
+    """Download the URL into the current directory and return the file path."""
     filename = os.path.basename(urllib.parse.urlparse(url).path)
     if not filename:
         filename = "rocm-installer.run"
 
-    download_dir = tempfile.mkdtemp(prefix="runfile-validate-")
-    dest = os.path.join(download_dir, filename)
+    dest = os.path.join(os.getcwd(), filename)
+    partial = dest + ".part"
+    if os.path.exists(dest):
+        print(
+            f"ERROR: {dest} already exists. Remove it or pass it as a local path instead.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     print(f"Downloading {url} -> {dest}")
     try:
         with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT) as response, open(
-            dest, "wb"
+            partial, "wb"
         ) as out:
-            shutil.copyfileobj(response, out, CHUNK_SIZE)
+            total = int(response.headers.get("Content-Length") or 0)
+            downloaded = 0
+            start = last_print = time.monotonic()
+            interactive = sys.stdout.isatty()
+            interval = 0.5 if interactive else 10
+
+            while True:
+                chunk = response.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                out.write(chunk)
+                downloaded += len(chunk)
+
+                now = time.monotonic()
+                if now - last_print >= interval:
+                    last_print = now
+                    print_progress(downloaded, total, now - start, interactive)
+
+            print_progress(downloaded, total, time.monotonic() - start, interactive)
+            print()
+        os.replace(partial, dest)
     except (urllib.error.URLError, OSError) as err:
+        print()
         print(f"ERROR: download failed: {err}", file=sys.stderr)
-        shutil.rmtree(download_dir, ignore_errors=True)
+        if os.path.exists(partial):
+            os.remove(partial)
         sys.exit(1)
 
+    CREATED_PATHS.append(dest)
     return dest
 
 
@@ -117,13 +179,19 @@ def resolve_runfile(runfile_url: str) -> str:
 
 
 def extract_runfile(runfile_path: str) -> str:
-    """Run 'bash <runfile> noexec' in a new empty directory and return the extracted rocm-installer path."""
-    extract_dir = tempfile.mkdtemp(prefix="runfile-extract-")
-    print(f"Extracting {runfile_path} -> {extract_dir}")
+    """Run 'bash <runfile> noexec' in the current directory and return the extracted rocm-installer path."""
+    content_path = os.path.join(os.getcwd(), "rocm-installer")
+    if os.path.exists(content_path):
+        print(
+            f"ERROR: {content_path} already exists. Remove it or use --content-path instead.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
-    result = subprocess.run(
-        ["bash", runfile_path, "noexec"], cwd=extract_dir, check=False
-    )
+    CREATED_PATHS.append(content_path)
+    print(f"Extracting {runfile_path} -> {content_path}")
+
+    result = subprocess.run(["bash", runfile_path, "noexec"], check=False)
     if result.returncode != 0:
         print(
             f"ERROR: extraction failed with exit code {result.returncode}",
@@ -131,7 +199,6 @@ def extract_runfile(runfile_path: str) -> str:
         )
         sys.exit(1)
 
-    content_path = os.path.join(extract_dir, "rocm-installer")
     if not os.path.isdir(content_path):
         print(f"ERROR: extraction did not produce {content_path}", file=sys.stderr)
         sys.exit(1)
@@ -147,49 +214,6 @@ def resolve_content_path(content_path: str) -> str:
         sys.exit(1)
     return path
 
-
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Validate the file structure of a ROCm runfile installer.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""\
-examples:
-  # Validate a runfile already downloaded locally (extracts it first)
-  %(prog)s ~/rocm-installer-10.4.0.run --gfx-list gfx906,gfx103x,gfx950,gfx115x,gfx120x,gfx900,gfx94x,gfx908,gfx1250,gfx101x,gfx90a,gfx117x,gfx90c
-
-  # Validate a runfile from a URL (downloads, then extracts)
-  %(prog)s https://nightly.repo.amd.com/rocm/core/linux-installers/rocm-installer-10.4.0.run --gfx-list "gfx942,gfx950"
-
-  # Validate a runfile you already extracted with 'bash <runfile> noexec'
-  %(prog)s --content-path ~/rocm-installer --gfx-list "gfx942,gfx1100"
-""",
-    )
-
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "runfile",
-        nargs="?",
-        help="Path or URL (http/https) of the runfile installer (.run). URLs are downloaded, "
-        "then extracted with 'bash <runfile> noexec'",
-    )
-    source.add_argument(
-        "--content-path",
-        help="Path to a directory where the runfile was already extracted "
-        "(the 'rocm-installer' directory created by 'bash <runfile> noexec')",
-    )
-    parser.add_argument(
-        "--gfx-list",
-        type=parse_gfx_list,
-        default=[],
-        help="Comma-delimited list of gfx architectures the runfile is expected to contain "
-        "(e.g. 'gfx942,gfx1100,gfx1201')",
-    )
-    return parser.parse_args(argv)
-
-
-from pathlib import Path
-
-
 def _verify_content_file(file_path: str) -> bool:
     """Returns True if file located in file_path exists and is valid, returns False otherwise.
 
@@ -201,6 +225,7 @@ def _verify_content_file(file_path: str) -> bool:
     is_valid = True
     content_file = Path(file_path)
 
+    print(f"Validating file {file_path}")
     if content_file.exists():
         content_file_stats = content_file.stat()
         if content_file_stats.st_size == 0:
@@ -211,9 +236,6 @@ def _verify_content_file(file_path: str) -> bool:
     else:
         print(f"ERROR: Content file {content_file} does not exist but it should")
         is_valid = False
-
-    # if is_valid:
-    #     print("File valid!")
 
     return is_valid
 
@@ -234,14 +256,12 @@ def verify_content_files(gfx_list: list, content_path: str) -> bool:
     # Validate ROCm content files
     for gfx in mapped_gfx_list:
         file_path = f"{content_path}/component-rocm/content-{gfx}.tar.xz"
-        print(f"Checking file {file_path}")
         if not _verify_content_file(file_path):
             is_valid = False
 
     # Validate amdgpu content file
-    if not _verify_content_file(
-        f"{content_path}/component-amdgpu/content-amdgpu.tar.xz"
-    ):
+    amdgpu_file_path =  f"{content_path}/component-amdgpu/content-amdgpu.tar.xz"
+    if not _verify_content_file(amdgpu_file_path):
         is_valid = False
 
     return is_valid
@@ -252,11 +272,10 @@ def verify_required_deps_deb(gfx_list: list, content_path: str) -> bool:
     Returns True if all valid, returns False otherwise.
     """
     is_valid = True
-    print("Validating required_deps.txt files for deb packages")
+    print("\nValidating required_deps.txt files for deb packages")
     for gfx in gfx_list:
-        if not _verify_content_file(
-            f"{content_path}/component-rocm-deb/deps/{gfx}/required_deps.txt"
-        ):
+        required_deps_file_path = f"{content_path}/component-rocm-deb/deps/{gfx}/required_deps.txt"
+        if not _verify_content_file(required_deps_file_path):
             is_valid = False
 
     print("Finished validating required_deps.txt files for deb packages")
@@ -270,11 +289,10 @@ def verify_required_deps_rpm(gfx_list: list, content_path: str) -> bool:
     """
 
     is_valid = True
-    print("Validating required_deps.txt files for rpm packages")
+    print("\nValidating required_deps.txt files for rpm packages")
     for gfx in gfx_list:
-        if not _verify_content_file(
-            f"{content_path}/component-rocm/deps/{gfx}/required_deps.txt"
-        ):
+        required_deps_file_path = f"{content_path}/component-rocm/deps/{gfx}/required_deps.txt"
+        if not _verify_content_file(required_deps_file_path):
             is_valid = False
 
     print("Finished validating required_deps.txt files for rpm packages")
@@ -288,11 +306,10 @@ def verify_required_deps_amdgpu(distro_list: list, content_path: str) -> bool:
     """
 
     is_valid = True
-    print("Validating required_deps.txt files for amdgpu packages")
+    print("\nValidating required_deps.txt files for amdgpu packages")
     for distro in distro_list:
-        if not _verify_content_file(
-            f"{content_path}/component-amdgpu/deps/{distro}/required_deps.txt"
-        ):
+        required_deps_file_path = f"{content_path}/component-amdgpu/deps/{distro}/required_deps.txt"
+        if not _verify_content_file(required_deps_file_path):
             is_valid = False
 
     print("Finished validating required_deps.txt files for amdgpu packages")
@@ -323,8 +340,79 @@ def verify_required_deps(gfx_list: list, distro_list: list, content_path: str) -
     return is_valid
 
 
+def cleanup_created_paths():
+    for path in CREATED_PATHS:
+        print(f"Removing {path}")
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path):
+            os.remove(path)
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Validate the file structure of a ROCm runfile installer.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+examples:
+  # Validate a runfile already downloaded locally (extracts it first)
+  %(prog)s ~/rocm-installer-10.4.0.run --gfx-list     gfx900,gfx906,gfx908,gfx90a,gfx90c,gfx942,gfx950,gfx1010,gfx1011,gfx1012,gfx1030,gfx1031,gfx1032,gfx1033,gfx1034,gfx1035,gfx1036,gfx1100,gfx1101,gfx1102,gfx1103,gfx1150,gfx1151,gfx1152,gfx1153,gfx1170,gfx1171,gfx1200,gfx1201,gfx1250
+
+  # Validate a runfile from a URL (downloads, then extracts)
+  %(prog)s https://nightly.repo.amd.com/rocm/core/linux-installers/rocm-installer-10.4.0.run --gfx-list "gfx942,gfx950"
+
+  # Validate a runfile you already extracted with 'bash <runfile> noexec'
+  %(prog)s --content-path ~/rocm-installer --gfx-list "gfx942,gfx1100"
+""",
+    )
+
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "runfile",
+        nargs="?",
+        help="Path or URL (http/https) of the runfile installer (.run). URLs are downloaded, "
+        "then extracted with 'bash <runfile> noexec'",
+    )
+    source.add_argument(
+        "--content-path",
+        help="Path to a directory where the runfile was already extracted "
+        "(the 'rocm-installer' directory created by 'bash <runfile> noexec')",
+    )
+    parser.add_argument(
+        "--gfx-list",
+        type=parse_gfx_list,
+        default=set(),
+        help="Comma-delimited list of gfx architectures the runfile is expected to contain "
+        "(e.g. 'gfx942,gfx1100,gfx1201')",
+    )
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Delete the files and directories this script creates (the downloaded runfile "
+        "in the current directory and the extracted contents) when it finishes. By default they are kept. "
+        "Only valid with a runfile path/URL, not with --content-path. "
+        "Never deletes a local runfile you pass in.",
+    )
+    args = parser.parse_args(argv)
+    if args.cleanup and args.content_path:
+        parser.error("--cleanup cannot be used with --content-path")
+    return args
+
+
+from pathlib import Path
+
+
 def main(argv=None):
     args = parse_args(argv)
+    try:
+        return validate(args)
+    finally:
+        if args.cleanup:
+            cleanup_created_paths()
+        elif CREATED_PATHS:
+            print("Kept (use --cleanup to remove): " + ", ".join(CREATED_PATHS))
+
+
+def validate(args):
     if args.content_path:
         content_path = resolve_content_path(args.content_path)
     else:
@@ -344,17 +432,22 @@ def main(argv=None):
         "el10",
     ]
     is_valid = True
-    if not verify_content_files(gfx_list=args.gfx_list, content_path=content_path):
+
+    # runfile creates a base "gfx arch" for deps for non-gfx specific ROCm packages.
+    args.gfx_list.add("base")
+    gfx_list = list(args.gfx_list)
+    
+    if not verify_content_files(gfx_list=gfx_list, content_path=content_path):
         is_valid = False
 
     if not verify_required_deps(
         gfx_list=args.gfx_list,
-        amdgpu_distro_list=amdgpu_distro_list,
+        distro_list=amdgpu_distro_list,
         content_path=content_path,
     ):
         is_valid = False
 
-    return is_valid
+    return 0 if is_valid else 1
 
 
 if __name__ == "__main__":
