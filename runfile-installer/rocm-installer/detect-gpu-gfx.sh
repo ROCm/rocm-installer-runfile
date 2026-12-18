@@ -473,6 +473,7 @@ map_device_id_with_revision_to_gfx() {
         7483/cf) echo "gfx1102" ;;  # AMD Radeon RX 7600M
         7487/cf) echo "gfx1102" ;;  # AMD Radeon RX 7500M
         7489/00) echo "gfx1102" ;;  # AMD Radeon PRO W7500 GPU
+        748b/00) echo "gfx1102" ;;  # AMD Radeon PRO W7500M
         7499/00) echo "gfx1102" ;;  # AMD Radeon Pro W7400 GPU
         7499/c0) echo "gfx1102" ;;  # AMD Radeon RX 7400
         7499/c1) echo "gfx1102" ;;  # AMD Radeon RX 7300
@@ -648,7 +649,7 @@ map_device_id_to_gfx() {
         # RDNA3 - RX 7800/7700/W7700
         7470|7478|747e|746f|748f) echo "gfx1101" ;;
         # RDNA3 - RX 7600
-        7480|7483|7487|7460|7461|7489|7499) echo "gfx1102" ;;
+        7480|7483|7487|7460|7461|7489|748b|7499) echo "gfx1102" ;;
 
         # APU - Ryzen 7000 (RDNA3)
         15bf|15c8|1900|1901) echo "gfx1103" ;;

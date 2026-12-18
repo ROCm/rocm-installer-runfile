@@ -560,9 +560,10 @@ void main_menu_install_draw(MENU_DATA *pMenuData)
     if (g_pDriverConfig->install_driver)
     {
         wattron(pMenuWindow, WHITE | A_ITALIC );
-        mvwprintw(pMenuWindow, start_row, 50, "Driver Install : %d", g_pDriverConfig->install_driver);
+        mvwprintw(pMenuWindow, start_row, 50, "Driver Install:");
         wattroff(pMenuWindow, WHITE | A_ITALIC );
-        menu_info_draw_bool(pMenuData, start_row, 66, g_pDriverConfig->install_driver);
+        // same column as the Graphics value below, so the yes/no values line up
+        menu_info_draw_bool(pMenuData, start_row, 68, g_pDriverConfig->install_driver);
 
         start_row += 1;
     }

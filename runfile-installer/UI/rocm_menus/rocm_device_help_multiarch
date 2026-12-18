@@ -39,7 +39,7 @@ for your GPU.
   RDNA 3 GPUs:
     W7900/W7800          (gfx1100) - Navi 31
     W7700                (gfx1101) - Navi 32
-    W7600/W7500/W7400    (gfx1102) - Navi 33
+    W7600/W7500/W7500M/W7400 (gfx1102) - Navi 33
 
   RDNA 2 GPUs:
     W6800                (gfx1030)
@@ -63,7 +63,7 @@ for your GPU.
     RX 7900 series       (gfx1100) - Navi 31 high-end
     RX 7800 XT           (gfx1101) - Navi 32 high-end
     RX 7700 series       (gfx1101) - Navi 32 mid-range
-    RX 7600 series       (gfx1102) - Navi 33 mainstream
+    RX 7650 GRE/7600 XT/7600/7400 (gfx1102) - Navi 33 mainstream
 
   RDNA 2 GPUs:
     RX 6950/6900/6800    (gfx1030) - high-end
@@ -133,13 +133,13 @@ for your GPU.
 
   RDNA 3 APUs:
     Ryzen PRO 7 2xx Series (gfx1103):
-      7 PRO 253/250/249 - Radeon 780M
+      7 PRO 253/250/249/217 - Radeon 780M/740M
 
     Ryzen PRO 5 2xx Series (gfx1103):
-      5 PRO 230/225/224/220 - Radeon 760M
+      5 PRO 230/225/224/220/216/215 - Radeon 760M/740M
 
-    Ryzen PRO 2xx Series (gfx1103):
-      7/5/3 PRO 217/216/215/210/205 - Radeon 740M
+    Ryzen PRO 3 2xx Series (gfx1103):
+      3 PRO 210/205 - Radeon 740M
 
     Ryzen PRO 7xxx Series (gfx1103):
       7 PRO 7840U - Radeon 780M
@@ -206,16 +206,22 @@ for your GPU.
       9 270 - Radeon 780M
 
     Ryzen 7 2xx Series (gfx1103):
-      7 260/253/250/249 - Radeon 780M
+      7 260/253/250/249/217 - Radeon 780M/740M
 
     Ryzen 5 2xx Series (gfx1103):
-      5 240/230/225/224/220 - Radeon 760M
+      5 240/230/225/224/220/216 - Radeon 760M/740M
 
-    Ryzen 2xx Series (gfx1103):
-      7/5/3 217/216/210/205 - Radeon 740M
+    Ryzen 3 2xx Series (gfx1103):
+      3 210/205 - Radeon 740M
 
-    Ryzen 1xx Series (gfx1103):
-      9 180, 7 165/155, 5 125 - Radeon 780M/760M/740M
+    Ryzen 9 1xx Series (gfx1103):
+      9 180 - Radeon 780M
+
+    Ryzen 7 1xx Series (gfx1103):
+      7 165/155 - Radeon 760M
+
+    Ryzen 5 1xx Series (gfx1103):
+      5 125 - Radeon 740M
 
   RDNA 2 APUs:
     Radeon 680M          (gfx1035)
