@@ -66,58 +66,6 @@ def version_key(value: str) -> list:
     return key
 
 
-def parse_gfx_list(value: str) -> list:
-    """Split a string delimited by commas.
-
-    Eg.
-
-    value: gfx942,gfx1100,gfx1030
-    gfx_list: ['gfx942','gfx1100','gfx1030']
-
-    """
-
-    gfx_list = set()
-    for gfx in value.split(","):
-        gfx = gfx.strip()
-        if gfx:
-            gfx_list.add(gfx)
-
-    if not gfx_list:
-        raise argparse.ArgumentTypeError("must contain at least one gfx architecture")
-    return gfx_list
-
-
-def get_content_gfx_list(gfx_list: list) -> list:
-    """Some gfx archs such gfx1100,gfx1101,gfx1102 or gfx1030,gfx1031,gfx1032 use the same artifacts so their contents are grouped under content-gfx110x.tar.xz and content-gfx103x.tar.xz respectively.
-    This function maps the gfx_list user passes to their actual content-gfxXYZ.tar.xz file names and returns it as a set.
-
-    Eg.
-    gfx_list: gfx90a,gfx1012,gfx1030,gfx1031,gfx1032,gfx1100,gfx1101,gfx1102,gfx1103
-    mapped_gfx_list: gfx90a,gfx101x,gfx110x
-    """
-
-    gfx_groups = ["gfx94", "gfx103", "gfx110", "gfx101", "gfx115", "gfx117", "gfx120"]
-    gfx_list_set = set(gfx_list)
-    gfx_already_mapped = set()
-
-    # List of gfx archs to search for content files content-gfxXYZ.tar.xz
-    mapped_gfx_list = set()
-
-    for group_gfx in gfx_groups:
-        group_gfx_with_x = f"{group_gfx}x"
-        for gfx in gfx_list:
-            # Eg matches gfx942 with gfx94 and then adds gfx94x to mapped_gfx_list
-            if re.match(rf"^{group_gfx}\d$", gfx):
-                mapped_gfx_list.add(group_gfx_with_x)
-                gfx_already_mapped.add(gfx)
-
-    remaining_gfx = gfx_list_set - gfx_already_mapped
-
-    mapped_gfx_list.update(remaining_gfx)
-
-    return sorted(mapped_gfx_list, key=version_key)
-
-
 def is_url(value: str) -> bool:
     return urllib.parse.urlparse(value).scheme in ("http", "https")
 
@@ -270,6 +218,66 @@ def resolve_content_path(content_path: str) -> str:
     return path
 
 
+def cleanup_created_paths():
+    for path in CREATED_PATHS:
+        print(f"Removing {path}")
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path):
+            os.remove(path)
+
+
+def parse_gfx_list(value: str) -> list:
+    """Split a string delimited by commas.
+
+    Eg.
+
+    value: gfx942,gfx1100,gfx1030
+    gfx_list: ['gfx942','gfx1100','gfx1030']
+    """
+
+    gfx_list = set()
+    for gfx in value.split(","):
+        gfx = gfx.strip()
+        if gfx:
+            gfx_list.add(gfx)
+
+    if not gfx_list:
+        raise argparse.ArgumentTypeError("must contain at least one gfx architecture")
+    return gfx_list
+
+
+def get_content_gfx_list(gfx_list: list) -> list:
+    """Some gfx archs such gfx1100,gfx1101,gfx1102 or gfx1030,gfx1031,gfx1032 use the same artifacts so their contents are grouped under content-gfx110x.tar.xz and content-gfx103x.tar.xz respectively.
+    This function maps the gfx_list user passes to their actual content-gfxXYZ.tar.xz file names and returns it as a set.
+
+    Eg.
+    gfx_list: gfx90a,gfx1012,gfx1030,gfx1031,gfx1032,gfx1100,gfx1101,gfx1102,gfx1103
+    mapped_gfx_list: gfx90a,gfx101x,gfx110x
+    """
+
+    gfx_groups = ["gfx94", "gfx103", "gfx110", "gfx101", "gfx115", "gfx117", "gfx120"]
+    gfx_list_set = set(gfx_list)
+    gfx_already_mapped = set()
+
+    # List of gfx archs to search for content files content-gfxXYZ.tar.xz
+    mapped_gfx_list = set()
+
+    for group_gfx in gfx_groups:
+        group_gfx_with_x = f"{group_gfx}x"
+        for gfx in gfx_list:
+            # Eg matches gfx942 with gfx94 and then adds gfx94x to mapped_gfx_list
+            if re.match(rf"^{group_gfx}\d$", gfx):
+                mapped_gfx_list.add(group_gfx_with_x)
+                gfx_already_mapped.add(gfx)
+
+    remaining_gfx = gfx_list_set - gfx_already_mapped
+
+    mapped_gfx_list.update(remaining_gfx)
+
+    return sorted(mapped_gfx_list, key=version_key)
+
+
 def _validate_file(file_path: str) -> bool:
     """Returns True if file located in file_path exists and is valid, returns False otherwise.
 
@@ -336,6 +344,7 @@ def validate_required_deps_deb(gfx_list: list, content_path: str) -> bool:
     """Checks if required_deps.txt files for deb are valid for all gfx archs in gfx_list.
     Returns True if all valid, returns False otherwise.
     """
+
     is_valid = True
     print("\nValidating required_deps.txt files for deb packages")
     for gfx in gfx_list:
@@ -395,6 +404,7 @@ def validate_required_deps(
     Validates required_deps.txt for amdgpu for distros in distro_list.
     Returns True if all files are valid. Return False otherwise.
     """
+
     is_valid = True
 
     # Validate ROCm deps
@@ -411,15 +421,6 @@ def validate_required_deps(
         is_valid = False
 
     return is_valid
-
-
-def cleanup_created_paths():
-    for path in CREATED_PATHS:
-        print(f"Removing {path}")
-        if os.path.isdir(path):
-            shutil.rmtree(path, ignore_errors=True)
-        elif os.path.exists(path):
-            os.remove(path)
 
 
 def parse_args(argv=None):
