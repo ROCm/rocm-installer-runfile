@@ -35,6 +35,27 @@ REQUEST_TIMEOUT = 30
 CREATED_PATHS = []
 
 
+def version_key(value: str) -> list:
+    """Sort key that orders embedded numbers numerically, e.g. gfx90a < gfx900 < gfx1010.
+
+    Splits the string into text and number pieces and converts the number pieces to ints:
+        "gfx1010" -> ["gfx", 1010, ""]
+        "gfx90a"  -> ["gfx", 90, "a"]
+    Python compares these lists piece by piece, so 90 < 1010 even though "1010" < "90" as text.
+    """
+    # The parentheses in the pattern make re.split keep the digit runs instead of discarding them.
+    # The pieces always alternate text, number, text, ..., so we never compare a str with an int.
+    pieces = re.split(r"(\d+)", value)
+
+    key = []
+    for piece in pieces:
+        if piece.isdigit():
+            key.append(int(piece))
+        else:
+            key.append(piece)
+    return key
+
+
 def parse_gfx_list(value):
     """Split a comma and/or whitespace delimited string into a list of gfx names."""
     # gfx_list = [gfx.strip() for gfx in value.split(",") if gfx.strip()]
@@ -76,7 +97,7 @@ def get_content_gfx_list(gfx_list: list) -> list:
 
     mapped_gfx_list.update(remaining_gfx)
 
-    return list(mapped_gfx_list)
+    return sorted(mapped_gfx_list, key=version_key)
 
 
 def is_url(value: str) -> bool:
@@ -224,7 +245,7 @@ def resolve_content_path(content_path: str) -> str:
     return path
 
 
-def _verify_content_file(file_path: str) -> bool:
+def _validate_file(file_path: str) -> bool:
     """Returns True if file located in file_path exists and is valid, returns False otherwise.
 
     Validity test:
@@ -250,7 +271,7 @@ def _verify_content_file(file_path: str) -> bool:
 
 # 3 validate_runfile.py --content-path rocm-installer --gfx-list gfx906,gfx103x,gfx950,gfx115x,gfx120x,gfx900,gfx94x,gfx908,gfx1250,gfx101x,gfx90a,gfx117x,gfx90c
 # Verifies the .tar.gz files for ROCm and amdgpu
-def validate_content_files(gfx_list: list, content_path: str) -> tuple[bool, list]:
+def validate_content_files(gfx_list: list, content_path: str) -> bool:
     """Maps gfx architectures in gfx_list according to how content for each arch is stored.
     Some archs like gfx1100,gfx1101,gfx1102 or gfx1030,gfx1031,gfx1032 use the same content file for multiple archs.
     Function then goes through the mapped_gfx_list and validates the content-gfxXYZ.tar.xz files for each arch.
@@ -259,25 +280,21 @@ def validate_content_files(gfx_list: list, content_path: str) -> tuple[bool, lis
     """
     is_valid = True
 
-    failed_file_validation = []
-
     mapped_gfx_list = get_content_gfx_list(gfx_list=gfx_list)
     print(f"\nExpected mapped gfx list for content file validation: {",".join(mapped_gfx_list)}\n")
 
     # Validate ROCm content files
     for gfx in mapped_gfx_list:
         file_path = f"{content_path}/component-rocm/content-{gfx}.tar.xz"
-        if not _verify_content_file(file_path):
+        if not _validate_file(file_path):
             is_valid = False
-            failed_file_validation.append(file_path)
 
     # Validate amdgpu content file
     amdgpu_file_path = f"{content_path}/component-amdgpu/content-amdgpu.tar.xz"
-    if not _verify_content_file(amdgpu_file_path):
+    if not _validate_file(amdgpu_file_path):
         is_valid = False
-        failed_file_validation.append(file_path)
 
-    return (is_valid, list)
+    return is_valid
 
 
 def validate_required_deps_deb(gfx_list: list, content_path: str) -> bool:
@@ -288,7 +305,7 @@ def validate_required_deps_deb(gfx_list: list, content_path: str) -> bool:
     print("\nValidating required_deps.txt files for deb packages")
     for gfx in gfx_list:
         required_deps_file_path = f"{content_path}/component-rocm-deb/deps/{gfx}/required_deps.txt"
-        if not _verify_content_file(required_deps_file_path):
+        if not _validate_file(required_deps_file_path):
             is_valid = False
 
     print("Finished validating required_deps.txt files for deb packages")
@@ -305,7 +322,7 @@ def validate_required_deps_rpm(gfx_list: list, content_path: str) -> bool:
     print("\nValidating required_deps.txt files for rpm packages")
     for gfx in gfx_list:
         required_deps_file_path = f"{content_path}/component-rocm/deps/{gfx}/required_deps.txt"
-        if not _verify_content_file(required_deps_file_path):
+        if not _validate_file(required_deps_file_path):
             is_valid = False
 
     print("Finished validating required_deps.txt files for rpm packages")
@@ -322,7 +339,7 @@ def validate_required_deps_amdgpu(distro_list: list, content_path: str) -> bool:
     print("\nValidating required_deps.txt files for amdgpu packages")
     for distro in distro_list:
         required_deps_file_path = f"{content_path}/component-amdgpu/deps/{distro}/required_deps.txt"
-        if not _verify_content_file(required_deps_file_path):
+        if not _validate_file(required_deps_file_path):
             is_valid = False
 
     print("Finished validating required_deps.txt files for amdgpu packages")
@@ -427,39 +444,38 @@ def validate(args):
     else:
         content_path = extract_runfile(resolve_runfile(args.runfile))
 
-    print(f"Content path: {content_path}")
-    # print(f"Expected gfx list: {args.gfx_list}")
+    print(f"\nContent path: {content_path}")
 
     amdgpu_distro_list = [
+        "el8",
+        "el9",
+        "el10",
         "sle15",
         "sle16",
         "ub22",
         "ub24",
-        "ub26",
-        "el8",
-        "el9",
-        "el10",
+        "ub26",   
     ]
     is_valid = True
 
     # runfile creates a base "gfx arch" for deps for non-gfx specific ROCm packages.
     args.gfx_list.add("base")
-    gfx_list = list(args.gfx_list)
-    print(f"Expected gfx list: {",".join(gfx_list)}")
+    gfx_list = sorted(args.gfx_list, key=version_key)
+    print(f"\nExpected gfx list: {",".join(gfx_list)}")
 
-    is_valid, failed_content_files = validate_content_files(gfx_list=gfx_list, content_path=content_path)
+    is_valid = validate_content_files(gfx_list=gfx_list, content_path=content_path)
 
     if not validate_required_deps(
-        gfx_list=args.gfx_list,
+        gfx_list=gfx_list,
         distro_list=amdgpu_distro_list,
         content_path=content_path,
     ):
         is_valid = False
 
     if is_valid:
-        print("PASSED")
+        print("\nPASSED")
     else:
-        print("FAILED")
+        print("\nFAILED")
 
     return 0 if is_valid else 1
 
