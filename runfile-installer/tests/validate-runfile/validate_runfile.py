@@ -15,6 +15,12 @@ For each distro in amdgpu_distro_list:
 
 For each mapped_gfx in mapped_gfx_list:
     Validate file [content_path]/component-rocm/content-gfxXYZ.tar.xz
+
+If user passes --test flag, then validate the content files for the test packages.
+
+For each mapepd_gfx in mapped_gfx_list:
+    Validate file [content_path]/component-rocm/tests-gfxXYZ.tar.xz
+
 """
 
 import argparse
@@ -38,15 +44,17 @@ CREATED_PATHS = []
 
 
 def version_key(value: str) -> list:
-    """Sort key that orders embedded numbers numerically, e.g. gfx90a < gfx900 < gfx1010.
+    """Do a version sort on gfx arch e.g. gfx90a < gfx900 < gfx1010.
 
     Splits the string into text and number pieces and converts the number pieces to ints:
         "gfx1010" -> ["gfx", 1010, ""]
         "gfx90a"  -> ["gfx", 90, "a"]
     Python compares these lists piece by piece, so 90 < 1010 even though "1010" < "90" as text.
     """
-    # The parentheses in the pattern make re.split keep the digit runs instead of discarding them.
-    # The pieces always alternate text, number, text, ..., so we never compare a str with an int.
+    # Cut the string at every run of digits.
+    #   "gfx90a" -> ["gfx", "90", "a"]
+    # Digit pieces always sit at odd positions (1, 3, 5, ...). That means when two keys are
+    # compared, text is always compared with text and numbers with numbers, never str with int.
     pieces = re.split(r"(\d+)", value)
 
     key = []
@@ -285,7 +293,9 @@ def _validate_file(file_path: str) -> bool:
     return is_valid
 
 
-def validate_content_files(gfx_list: list, content_path: str) -> bool:
+def validate_content_files(
+    gfx_list: list, content_path: str, is_test_packages: bool
+) -> bool:
     """Maps gfx architectures in gfx_list according to how content for each arch is stored.
     Some archs like gfx1100,gfx1101,gfx1102 or gfx1030,gfx1031,gfx1032 use the same content file for multiple archs.
     Function then goes through the mapped_gfx_list and validates the content-gfxXYZ.tar.xz files for each arch.
@@ -309,6 +319,12 @@ def validate_content_files(gfx_list: list, content_path: str) -> bool:
     amdgpu_file_path = f"{content_path}/component-amdgpu/content-amdgpu.tar.xz"
     if not _validate_file(amdgpu_file_path):
         is_valid = False
+
+    if is_test_packages:
+        for gfx in mapped_gfx_list:
+            file_path = f"{content_path}/component-rocm/tests-{gfx}.tar.xz"
+            if not _validate_file(file_path):
+                is_valid = False
 
     return is_valid
 
@@ -415,8 +431,8 @@ examples:
   # Validate a runfile from a URL (downloads, then extracts)
   %(prog)s https://nightly.repo.amd.com/rocm/core/linux-installers/rocm-installer-10.4.0.run --gfx-list "gfx942,gfx950"
 
-  # Validate a runfile you already extracted with 'bash <runfile> noexec'
-  %(prog)s --content-path ~/rocm-installer --gfx-list "gfx942,gfx1100"
+  # Validate a runfile you already extracted with 'bash <runfile> noexec' and validate the contents of the tarred test packages for each gfx arch.
+  %(prog)s --content-path ~/rocm-installer --gfx-list "gfx942,gfx1100" --test
 """,
     )
 
@@ -438,6 +454,12 @@ examples:
         default=set(),
         help="Comma-delimited list of gfx architectures the runfile is expected to contain "
         "(e.g. 'gfx942,gfx1100,gfx1201')",
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Expect the runfile installer to contain test packages. Also validates the "
+        "component-rocm/tests-<gfx>.tar.xz files.",
     )
     parser.add_argument(
         "--cleanup",
@@ -489,7 +511,9 @@ def validate(args):
     gfx_list = sorted(args.gfx_list, key=version_key)
     print(f"\nExpected gfx list: {",".join(gfx_list)}")
 
-    is_valid = validate_content_files(gfx_list=gfx_list, content_path=content_path)
+    is_valid = validate_content_files(
+        gfx_list=gfx_list, content_path=content_path, is_test_packages=args.test
+    )
 
     if not validate_required_deps(
         gfx_list=gfx_list,
